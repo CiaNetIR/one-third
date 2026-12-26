@@ -38,10 +38,10 @@ Report flaws in a browser or GPU driver to its vendor. Tell us as well if the ga
 - Insert text with `textContent`. Do not build HTML from data.
 - `unsafe` Rust is forbidden by the workspace lints.
 
-### WebGPU
+### Graphics
 
 - Validate mesh indices, texture sizes and buffer sizes before upload, and respect the device limits.
-- Handle device loss. Do not retry in a tight loop.
+- Handle a lost WebGL context or GPU device. Do not retry in a tight loop.
 - Adapter details can identify a user. Show them locally, and do not collect them without consent.
 
 ### Dependencies and CI

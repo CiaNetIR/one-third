@@ -41,7 +41,7 @@ Out of scope: changes to behaviour or fidelity, which need the owner's agreement
 
 - Always measure release builds.
 - Report median and 99th percentile frame time, not average frames per second.
-- At 60 Hz a frame has 16.7 ms in total. Agree each subsystem's share before Phase 8.
+- At 60 Hz a frame has 16.7 ms in total. Agree each subsystem's share before you optimise.
 - Avoid heap allocation in per-step and per-draw code.
 - Prefer a better algorithm to low-level tuning.
 

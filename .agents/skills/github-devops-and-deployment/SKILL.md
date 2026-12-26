@@ -64,7 +64,7 @@ Out of scope: application code, apart from build configuration.
 
 - Changes to required checks are announced in the pull request.
 - A higher minimum Rust version is changed in `Cargo.toml`, CI and the README together.
-- Deployment is Phase 9 work; earlier phases only build.
+- `pages.yml` deploys `main` to GitHub Pages. Pull requests only build.
 
 ## 10. Quality checklist
 

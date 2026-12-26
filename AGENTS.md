@@ -6,7 +6,7 @@ Eleven specialist roles build AIR DOMINION. A role can be filled by a person or 
 
 1. Read this file, [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the skills for your role before you edit.
 2. Stay inside your ownership boundary. If you need a change elsewhere, ask its owner or make it a separate commit that the owner reviews.
-3. Work only on the current phase.
+3. Keep each change to one purpose.
 4. Never report a test, build, benchmark or deployment result that you did not observe.
 5. Never commit secrets.
 6. Use Conventional Commits and keep `main` working.
@@ -21,11 +21,11 @@ Skill names refer to directories in [.agents/skills](.agents/skills).
 | 2 | Flight Dynamics Engineer | `flight-model`: state, integration, mass, frames | `flight-dynamics-simulation` |
 | 3 | Aerodynamics Engineer | `AerodynamicsModel` implementations, coefficient data, atmosphere | `aerodynamics-engineering` |
 | 4 | Aircraft Systems Engineer | `aircraft-systems` | `aircraft-systems-simulation` |
-| 5 | Combat and AI Engineer | `combat`, AI pilots | `combat-gameplay-engineering`, `game-ai-engineering` |
-| 6 | Rendering and WGSL Engineer | `renderer` and its shaders | `real-time-rendering`, `wgsl-shader-engineering` |
-| 7 | 3D Asset and Terrain Engineer | Asset pipeline, terrain, sky and weather data | `3d-asset-pipeline`, `terrain-and-environment-engineering` |
-| 8 | Audio Engineer | `audio` | `game-audio-engineering` |
-| 9 | UI/UX and HUD Engineer | `ui`, `web/index.html` | `game-ui-ux-engineering` |
+| 5 | Combat and AI Engineer | `combat`, `simulation`, AI pilots | `combat-gameplay-engineering`, `game-ai-engineering` |
+| 6 | Rendering and WGSL Engineer | `renderer`, scene and effects code in `web/js` | `real-time-rendering`, `wgsl-shader-engineering` |
+| 7 | 3D Asset and Terrain Engineer | `assets`, `web/assets`, terrain, sky and clouds in `web/js` | `3d-asset-pipeline`, `terrain-and-environment-engineering` |
+| 8 | Audio Engineer | `audio`, `web/js/audio.js` | `game-audio-engineering` |
+| 9 | UI/UX and HUD Engineer | `ui`, `web/index.html`, `web/css`, HUD and input code in `web/js` | `game-ui-ux-engineering` |
 | 10 | QA and Performance Engineer | `tests`, benchmarks, budgets | `game-testing-and-qa`, `performance-optimization` |
 | 11 | DevOps and Release Engineer | `.github`, releases, repository policy files | `github-devops-and-deployment`, `technical-documentation` |
 
@@ -63,6 +63,7 @@ Each owner documents their own area. Role 11 keeps the documentation consistent.
 
 ## Conventions that must not drift
 
+- **Snapshots:** `web/js/sim.js` and `crates/web-bindings/src/game.rs` list the same field offsets. Change them together.
 - **Units:** SI and radians. Only `ui` converts to knots, feet and degrees.
 - **World frame:** NED (north, east, down). **Body frame:** forward, right, down.
 - **Attitude:** a unit quaternion that rotates body vectors into the world.

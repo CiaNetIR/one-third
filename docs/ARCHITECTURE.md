@@ -12,33 +12,33 @@ An arrow means "depends on". The graph has no cycles, and none may be added.
 
 ```mermaid
 graph TD
-    web[web-bindings] --> flight[flight-model]
-    web -. Phase 2 .-> renderer
-    web -. Phase 2 .-> ui
-    web -. Phase 4 .-> systems[aircraft-systems]
-    web -. Phase 5 .-> combat
-    web -. Phase 7 .-> audio
+    client[web client] --> web[web-bindings]
+    web --> simulation
+    web --> ui
+    web --> audio
+    simulation --> combat
+    simulation --> systems[aircraft-systems]
+    simulation --> flight[flight-model]
     ui --> combat
-    ui --> systems
-    ui --> flight
     combat --> systems
-    combat --> flight
     systems --> flight
 ```
 
-Dotted arrows are planned and do not exist yet. `renderer` and `audio` depend on no other workspace crate; `renderer` uses `flight-model` in its tests only.
+`web-bindings` and `ui` also use the lower crates directly. `renderer` and `audio` depend on no other workspace crate. The game does not use `renderer`: the Three.js client replaces it, and the crate remains as the tested reference for camera and frame conversions.
 
 ## Module boundaries
 
 | Crate | Owns | Must not contain |
 | --- | --- | --- |
 | `flight-model` | State, integration, loads, atmosphere, frames | Input devices, rendering, weapons |
+| `simulation` | Mission rules, entities, terrain, waves, scoring | Browser types, display formatting |
 | `aircraft-systems` | Engine, fuel, power, hydraulics, sensors | Weapon rules, display formatting |
 | `combat` | Weapons, guidance, tracks, damage | Rendering or sound of effects |
 | `renderer` | Camera, frame packets, shaders, GPU resources | Game rules |
 | `audio` | Sound events, spatial model, playback | Decisions about when something happens |
 | `ui` | Display values, screen flow | GPU calls, simulation changes |
-| `web-bindings` | Canvas, events, timing, WASM exports, wiring | Physics or game rules |
+| `web-bindings` | WASM exports, input mapping, conversion to the render frame | Physics or game rules |
+| `web` (JavaScript) | Drawing, HUD, sound, input devices, menus | Physics, hits or scoring |
 
 Crates that need a backend define a trait and stay free of platform types. `NullRenderer` and `NullAudioEngine` implement those traits for headless tests.
 
@@ -50,52 +50,32 @@ Crates that need a backend define a trait and stay free of platform types. `Null
 | Body | `+X` forward, `+Y` right, `+Z` down | `f64` | Loads, sensors, damage |
 | Render | `+X` east, `+Y` up, `-Z` north | `f64` positions, camera-relative `f32` on the GPU | `renderer` |
 
-Subtracting the camera position in `f64` before narrowing keeps distant aircraft from jittering. The projection is reversed-Z with an infinite far plane, which spreads depth precision across long view distances.
+The client receives `f32` snapshots in the render frame. The playing area is small enough for that precision.
 
 ## Simulation loop
 
-The browser calls the game once per animation frame. `FixedTimestep` turns the elapsed time into whole steps of 1/120 s:
+The client calls `Game` once per animation frame with the elapsed time. `FixedTimestep` turns that into whole steps of 1/120 s, and `World::step` advances the mission once per step. A long frame is truncated, so the game slows down instead of falling further behind.
 
-```text
-on animation frame:
-    plan = clock.advance(elapsed)
-    repeat plan.steps times:
-        controls = input.controls(dt)
-        simulate(controls, dt)
-    render(plan.interpolation)
-```
+### Inside one step
 
-A frame longer than 0.25 s is truncated. The game then slows down instead of falling further behind. The renderer blends the previous and current states with the interpolation factor, so motion stays smooth at any display rate.
-
-### Order inside one step
-
-1. Sanitise the controls from the player and AI.
-2. Compute air data from the state and wind.
-3. Update engine, fuel, power and hydraulics.
-4. Collect thrust, aerodynamic and store loads in a `ForceAccumulator`.
-5. Step each `FlightModel`, which adds gravity.
-6. Scan sensors and update target tracks.
-7. Update weapons, projectiles and damage.
-8. Publish snapshots and events for rendering, audio and the interface.
-
-Phase 1 implements the clock, the input mapping and steps 1, 2 and 5. The browser event loop that runs them arrives in Phase 2.
+1. Read the commands of the player and the computer pilots.
+2. Fly-by-wire laws turn stick commands into control surface positions, within the g and angle-of-attack limits.
+3. The engine model gives thrust and fuel flow for the altitude and Mach number.
+4. Aerodynamic loads and thrust are summed, and the rigid body is integrated.
+5. Seekers, cannon rounds, missiles and countermeasures are updated.
+6. Hits, crashes, waves and scores become events for the client.
 
 ## Data flow
 
 ```mermaid
 graph LR
-    input[InputState] -->|ControlInputs| flight[flight-model]
-    systems[aircraft-systems] -->|thrust| flight
-    flight -->|AirData, FlightState| systems
-    systems -->|RadarContact| combat
-    combat -->|DamageReport| systems
-    flight -->|FlightState| frame[FramePacket]
-    systems -->|SystemsSnapshot| hud[HudFrame]
-    combat -->|tracks, ammunition| hud
-    combat -->|LaunchEvent| sound[SoundEvent]
-    frame --> renderer
-    hud --> renderer
-    sound --> audio
+    devices[Keyboard, gamepad, touch] --> input[input.js]
+    input -->|axes and buttons| game[Game]
+    game --> world[World]
+    world -->|aircraft, missiles, HUD values| snapshot[Float32Array]
+    world -->|shots, hits, kills| events
+    snapshot --> graphics[Three.js scene and HUD]
+    events --> effects[Effects and sound]
 ```
 
 Data moves as plain values. A consumer never holds a reference into another subsystem between steps. The arrow from `combat` back to `aircraft-systems` is data routed by the game loop, not a crate dependency.
@@ -109,33 +89,30 @@ Each crate has one error enum. Recoverable conditions, such as an empty weapon o
 | Decision | Reason | Cost |
 | --- | --- | --- |
 | `f64` simulation | Centimetre accuracy across large maps | More memory traffic than `f32` |
-| Semi-implicit Euler at 120 Hz | Simple, and more stable than explicit Euler | First-order accuracy; Phase 3 measures whether it is enough |
-| `wgpu` 26 | Newest line that supports Rust 1.85 | Newer `wgpu` releases need a higher minimum Rust version |
-| WebGPU only | One modern rendering path | No WebGL fallback for older browsers |
+| Semi-implicit Euler at 120 Hz | Simple, and more stable than explicit Euler | First-order accuracy |
+| Three.js on WebGL2 | Runs on current desktop and mobile browsers, including those without WebGPU | JavaScript drawing code beside the Rust core |
+| `wgpu` 26, only to probe for WebGPU | Newest line that supports Rust 1.85 | The game client does not use it |
+| Models generated by a Blender script | Reproducible, reviewable, no third-party art | Changes need Blender |
+| `.gltf` with embedded buffers instead of `.glb` | Same data, stored as text, so it can be reviewed and pushed through text-only tools | About a third larger before compression |
+| Terrain function shared by simulation and client | Aircraft collide with exactly what is drawn | The client samples it through WASM at load time |
 | Traits at backend boundaries | Headless tests, replaceable backends | Some indirection |
 
-## Roadmap
+## Web client
 
-| Phase | Name | Result |
-| --- | --- | --- |
-| 1 | Foundation | Workspace, crate interfaces, skills, documentation and CI |
-| 2 | Engine core and first render | Event loop on the canvas, `wgpu` renderer, a lit mesh moving at a fixed timestep |
-| 3 | Flight dynamics and aerodynamics | A controllable aircraft with table-driven aerodynamics, stall and trim |
-| 4 | Aircraft systems and sensors | Engine, fuel, power, hydraulics, avionics and radar |
-| 5 | Combat and AI | Guns, missiles, damage, target tracking and AI opponents |
-| 6 | Cockpit, HUD and menus | HUD symbology, multi-function displays, menus and accessibility options |
-| 7 | World, assets and audio | Terrain, sky, weather, glTF pipeline and spatial audio |
-| 8 | Performance and QA hardening | Frame budgets met on target hardware, browser matrix, soak tests |
-| 9 | Release | Production build, hosting, versioned releases and player documentation |
+| File in `web/js` | Role |
+| --- | --- |
+| `main.js` | Start-up, frame loop, menus and settings |
+| `sim.js` | Field offsets of the WASM snapshots. Keep it in step with `crates/web-bindings/src/game.rs` |
+| `atmosphere.js`, `clouds.js`, `terrain.js`, `ocean.js`, `noise.js` | Environment |
+| `aircraft.js`, `cockpit.js`, `effects.js` | Jets, cockpit, tracers, smoke, flares and explosions |
+| `cameras.js`, `hud.js`, `input.js`, `audio.js` | Views, HUD, controls and sound |
+| `quality.js` | Presets and automatic resolution scaling |
 
-### Exit criteria
+`esbuild` bundles these files into `web/build/app.js`. `web/build` and `web/pkg` are generated and not committed.
 
-1. **Foundation:** formatting, Clippy, tests and the WASM build pass in CI.
-2. **Engine core and first render:** the canvas shows a lit mesh driven by `RigidBodyModel`; resizing, hiding the tab and losing the device are handled.
-3. **Flight dynamics and aerodynamics:** the aircraft trims, stalls and recovers; results are checked against documented reference values.
-4. **Aircraft systems and sensors:** fuel starvation, power loss and hydraulic failure have visible consequences; radar detection follows range and field of regard.
-5. **Combat and AI:** a complete engagement against an AI opponent can be won and lost using only information the AI could sense.
-6. **Cockpit, HUD and menus:** a mission can be played from menu to debrief without developer tools; controls can be remapped.
-7. **World, assets and audio:** terrain streams without visible gaps; every asset has a recorded license.
-8. **Performance and QA hardening:** agreed frame-time and memory budgets are met on named reference hardware and browsers.
-9. **Release:** a tagged build is deployed, its public URL is verified, and rollback has been tested.
+## Known limits
+
+- Aerodynamic coefficients are representative, not measured.
+- Electrical, hydraulic and radar systems are interfaces only. Damage affects the engine and flight controls, and no other system.
+- Frame rate has not been measured on reference hardware.
+- Controls cannot be remapped.

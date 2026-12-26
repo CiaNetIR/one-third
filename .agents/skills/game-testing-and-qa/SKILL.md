@@ -49,7 +49,7 @@ Out of scope: fixing the defect, which belongs to the crate's owner.
 
 - A bug fix includes a test that fails without the fix.
 - Each trait implementation is tested through the public interface.
-- Every phase ends with a check of its exit criteria in `docs/ARCHITECTURE.md`.
+- Check every visual change in a real browser, at desktop and phone size, with no console errors.
 
 ## 8. Common failure cases
 
