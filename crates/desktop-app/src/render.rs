@@ -45,10 +45,17 @@ pub(crate) enum ModelId {
     SpaceStation,
     MiladTower,
     AzadiTower,
+    Terminal,
+    Persepolis,
+    Mosque,
+    Harbour,
+    Car206,
+    CarPars,
+    CarSport,
     TreePine,
 }
 
-pub(crate) const MODEL_NAMES: [&str; 18] = [
+pub(crate) const MODEL_NAMES: [&str; 25] = [
     "player_jet",
     "bandit_jet",
     "missile",
@@ -64,6 +71,13 @@ pub(crate) const MODEL_NAMES: [&str; 18] = [
     "space_station",
     "milad_tower",
     "azadi_tower",
+    "terminal",
+    "persepolis",
+    "mosque",
+    "bushehr_harbour",
+    "car_206",
+    "car_pars",
+    "car_sport",
     TREE_MODELS[0],
     TREE_MODELS[1],
     TREE_MODELS[2],
@@ -99,6 +113,21 @@ impl Detail {
         loaders: 6,
         compress: true,
     };
+    /// Craft that fill the screen keep all their pixels, the rest gets half.
+    ///
+    /// Textures that do not fit into the memory of a graphics card travel over
+    /// the bus in every frame, which costs far more than it shows.
+    fn for_model(mut self, name: &str) -> Self {
+        let textures = match name {
+            "player_jet" | "airliner" | "spacecraft" => self.textures,
+            "airbase" | "cockpit" => self.textures.min(2_048),
+            name if name.starts_with("car_") => (self.textures / 2).min(2_048),
+            _ => self.textures / 2,
+        };
+        self.textures = textures;
+        self
+    }
+
     /// Fits the memory limit that iOS sets for an app.
     pub(crate) const PHONE: Self = Self {
         textures: 1_024,
@@ -118,6 +147,8 @@ pub(crate) enum Motion {
     Turn(f32),
     /// Rotation about the hinge and a lift in the model frame.
     Leg(f32, f32),
+    /// Rolling of a wheel, and the angle of steered wheels.
+    Wheel { steer: f32, spin: f32 },
     /// Not drawn.
     Hide,
 }
@@ -450,7 +481,7 @@ const BLOOM_ADD: wgpu::BlendComponent = wgpu::BlendComponent {
 
 fn vertex_layouts() -> [Vec<wgpu::VertexAttribute>; 4] {
     [
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Unorm8x4]
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x4, 2 => Float32x2, 3 => Unorm8x4]
             .to_vec(),
         wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4]
             .to_vec(),
@@ -475,11 +506,11 @@ impl Pipelines {
         let per_vertex = wgpu::VertexStepMode::Vertex;
         let per_instance = wgpu::VertexStepMode::Instance;
         let mesh_buffers = [
-            layout(36, &mesh, per_vertex),
+            layout(32, &mesh, per_vertex),
             layout(64, &instance, per_instance),
         ];
         let card_buffers = [
-            layout(36, &mesh, per_vertex),
+            layout(32, &mesh, per_vertex),
             layout(16, &card, per_instance),
         ];
         let ground = wgpu::vertex_attr_array![0 => Float32, 1 => Snorm8x4];
@@ -620,7 +651,7 @@ impl Pipelines {
             ),
             shadow: shadow("shadow", None),
             shadow_masked: shadow("masked shadow", Some("fs")),
-            ssao: post("ssao", "fs_ssao", HDR, None),
+            ssao: post("ssao", "fs_ssao", wgpu::TextureFormat::R8Unorm, None),
             clouds: gpu::pipeline(
                 device,
                 &Recipe {
@@ -706,7 +737,7 @@ impl Targets {
         let scene_ms = make(size, HDR, SAMPLES);
         let depth_ms = make(size, DEPTH, SAMPLES);
         let scene = make(size, HDR, 1);
-        let occlusion = make(half, HDR, 1);
+        let occlusion = make(half, wgpu::TextureFormat::R8Unorm, 1);
         let clouds = make(half, HDR, 1);
         let composed = make(size, HDR, 1);
         let haze = make(half, HDR, 1);
@@ -797,9 +828,9 @@ impl Frustum {
 /// `angle` is the radius of its bounding sphere over the distance, scaled by
 /// the zoom of the camera.
 fn level_for(angle: f32, levels: usize) -> usize {
-    let level = if angle > 0.085 {
+    let level = if angle > 0.11 {
         0
-    } else if angle > 0.016 {
+    } else if angle > 0.021 {
         1
     } else {
         2
@@ -862,7 +893,7 @@ impl Renderer {
                     .iter()
                     .map(|name| {
                         scope.spawn(move || {
-                            let model = assets::load(store, name, detail);
+                            let model = assets::load(store, name, detail.for_model(name));
                             progress.step();
                             model
                         })
@@ -891,7 +922,7 @@ impl Renderer {
                 &device,
                 &[
                     Uniform, Filtering, Filtering, Texture, Texture, Texture, Volume, Texture,
-                    Texture,
+                    Texture, Texture, Filtering,
                 ],
             ),
             shadow: gpu::bind_layout(&device, &[DepthArray, Comparison]),
@@ -921,6 +952,9 @@ impl Renderer {
         let noise = mip_noise(noise);
         let noise_levels: Vec<&[u8]> = noise.iter().map(Vec::as_slice).collect();
         let noise_view = flat(rgba8, (NOISE_SIZE, NOISE_SIZE, 1), d2, 4, &noise_levels);
+        let slopes = mip_noise(noise_slopes(&noise[0]));
+        let slope_levels: Vec<&[u8]> = slopes.iter().map(Vec::as_slice).collect();
+        let slope_view = flat(rgba8, (NOISE_SIZE, NOISE_SIZE, 1), d2, 4, &slope_levels);
         let land = Land {
             near: LandMap::empty(),
             far: land,
@@ -967,7 +1001,9 @@ impl Renderer {
                 ..Default::default()
             })
         };
-        let tiled = sampler(wgpu::AddressMode::Repeat, 16);
+        let tiled = sampler(wgpu::AddressMode::Repeat, 8);
+        // The ground reads a dozen textures per pixel, mostly at flat angles.
+        let ground = sampler(wgpu::AddressMode::Repeat, 2);
         let clamped = sampler(wgpu::AddressMode::ClampToEdge, 1);
         let uniform = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let globals = gpu::buffer(&device, &[Globals::zeroed()], uniform);
@@ -984,6 +1020,8 @@ impl Renderer {
                 wgpu::BindingResource::TextureView(&cloud_view),
                 wgpu::BindingResource::TextureView(&far_view),
                 wgpu::BindingResource::TextureView(&earth_view),
+                wgpu::BindingResource::TextureView(&slope_view),
+                wgpu::BindingResource::Sampler(&ground),
             ],
         );
 
@@ -1241,7 +1279,7 @@ impl Renderer {
         let mut draws: Vec<Placed> = Vec::new();
         for airport in iran::airports() {
             let place = DVec3::new(airport.east, airport.elevation(), -airport.north) - camera;
-            if place.length() > 60_000.0 {
+            if place.length() > 38_000.0 {
                 continue;
             }
             let turn = Quat::from_rotation_y(-airport.heading.to_radians() as f32);
@@ -1252,17 +1290,31 @@ impl Renderer {
                 Some((model, field * *pose, &[][..], 0.0, 1.0))
             }));
         }
-        let monument = |model: ModelId, place: DVec3| {
-            let shift = Mat4::from_translation((place - camera).as_vec3());
-            (model as usize, shift, &[][..], 0.0, 1.0)
+        let turned = |model: ModelId, place: DVec3, turn: f32| {
+            let shift = (place - camera).as_vec3();
+            let pose = Mat4::from_rotation_translation(Quat::from_rotation_y(turn), shift);
+            (model as usize, pose, &[][..], 0.0, 1.0)
         };
+        let monument = |model: ModelId, place: DVec3| turned(model, place, 0.0);
         for (model, site) in [
             (ModelId::MiladTower, &iran::MILAD),
             (ModelId::AzadiTower, &iran::AZADI),
+            (ModelId::Persepolis, &iran::PERSEPOLIS),
         ] {
             let ground = terrain::height(site.north, site.east);
             draws.push(monument(model, DVec3::new(site.east, ground, -site.north)));
         }
+        for city in &iran::CITIES {
+            let (north, east) = iran::mosque(city);
+            let place = DVec3::new(east, terrain::height(north, east), -north);
+            if place.distance(camera) < 30_000.0 {
+                draws.push(monument(ModelId::Mosque, place));
+            }
+        }
+        // The quay runs from south-east to north-west; its edge is the shore.
+        let port = DVec3::new(iran::HARBOUR.east, 0.0, -iran::HARBOUR.north);
+        let shore = std::f32::consts::FRAC_PI_4;
+        draws.push(turned(ModelId::Harbour, port, shore));
         draws.push(monument(
             ModelId::SpaceStation,
             renderer::world_to_render(space::STATION),
@@ -1299,6 +1351,9 @@ impl Renderer {
                 let pose = match motion {
                     Some(Motion::Hide) => continue,
                     Some(Motion::Turn(angle)) => part.pose * Mat4::from_rotation_x(angle),
+                    Some(Motion::Wheel { steer, spin }) => {
+                        part.pose * Mat4::from_rotation_y(-steer) * Mat4::from_rotation_x(-spin)
+                    }
                     Some(Motion::Leg(angle, lift)) => {
                         Mat4::from_translation(vec3(0.0, lift, 0.0))
                             * part.pose
@@ -1423,9 +1478,9 @@ impl Renderer {
 
     /// Districts in view with the number of buildings to draw, and those that
     /// cast shadows close by.
-    fn collect_houses(&mut self, camera: DVec3, frustum: &Frustum) -> [Vec<((i32, i32), u32)>; 2] {
+    fn collect_houses(&mut self, camera: DVec3, frustum: &Frustum) -> [Vec<((i32, i32), u32)>; 3] {
         let range = self.detail.cities;
-        let mut out = [Vec::new(), Vec::new()];
+        let mut out = [Vec::new(), Vec::new(), Vec::new()];
         if camera.y - self.ground_below(camera) > range {
             return out;
         }
@@ -1440,7 +1495,11 @@ impl Renderer {
             let distance = f64::from(place.length());
             let radius = DISTRICT * 0.75 + f64::from(district.high - district.low) / 2.0;
             if distance < 2_000.0 {
-                out[1].push((key, district.count));
+                out[2].push((key, district.count));
+                // The middle shadow map reaches only a few streets.
+                if distance < radius + 330.0 {
+                    out[1].push((key, district.count));
+                }
             }
             if distance > range
                 || !frustum.sees(globe::bend(place, camera.y), radius as f32)
@@ -1487,7 +1546,7 @@ impl Renderer {
         if wait {
             self.preload(camera);
         }
-        let tiles = self.stream(camera, if wait { usize::MAX } else { 24 });
+        let tiles = self.stream(camera, if wait { usize::MAX } else { 8 });
         let frustum = Frustum::new(&frame.eye, aspect);
         let view = Mat4::from_quat(frame.eye.rotation.inverse());
         let view_proj = projection(frame.eye.fov, aspect) * view;
@@ -1499,7 +1558,8 @@ impl Renderer {
         self.collect_models(frame, &frustum, 0.95 / (frame.eye.fov * 0.5).tan() * 0.55);
         let mut cards: [Vec<[f32; 4]>; 3] = Default::default();
         let far_groves = self.collect_trees(camera, &frustum, &mut cards);
-        let [houses, shading_houses] = self.collect_houses(camera, &frustum);
+        let [mut houses, close, around] = self.collect_houses(camera, &frustum);
+        let shading_houses = [Vec::new(), close, around];
         let [pines, oaks, shrubs] = &cards;
         let card_ranges = [
             0..pines.len() as u32,
@@ -1526,6 +1586,17 @@ impl Renderer {
             self.instances[list].write(&self.device, &self.queue, &packed);
         }
 
+        // Near scenery first: what it hides is then never shaded.
+        let away = |east: f64, south: f64| (east - camera.x).hypot(south - camera.z);
+        houses.sort_by_key(|((x, z), _)| {
+            let middle = |index: i32| (f64::from(index) + 0.5) * DISTRICT;
+            away(middle(*x), middle(*z)) as i64
+        });
+        let mut tiles = tiles;
+        tiles.sort_by_key(|key| {
+            let (corner, half) = (key.corner(), f64::from(key.span()) / 2.0);
+            (away(corner.x + half, corner.z + half) - half) as i64
+        });
         // Terrain tiles in view and not behind a ridge.
         let mut visible = Vec::new();
         let mut offsets = Vec::new();
@@ -1713,9 +1784,9 @@ impl Renderer {
                 self.stats.triangles += self.draw_part(&mut pass, part, range.clone(), 1);
                 self.stats.draws += 1;
             }
-            if index > 0 && !shading_houses.is_empty() {
+            if !shading_houses[index].is_empty() {
                 pass.set_pipeline(&self.pipelines.city_shadow);
-                let (draws, triangles) = self.draw_houses(&mut pass, &shading_houses);
+                let (draws, triangles) = self.draw_houses(&mut pass, &shading_houses[index]);
                 self.stats.draws += draws;
                 self.stats.triangles += triangles;
             }
@@ -1994,6 +2065,24 @@ fn depth_attachment(
         }),
         stencil_ops: None,
     }
+}
+
+/// Slopes of the green and blue noise, so that relief needs one read, not four.
+fn noise_slopes(noise: &[u8]) -> Vec<u8> {
+    let side = NOISE_SIZE as usize;
+    let at =
+        |x: usize, y: usize, c: usize| f32::from(noise[((y % side) * side + x % side) * 4 + c]);
+    let mut out = Vec::with_capacity(noise.len());
+    for y in 0..side {
+        for x in 0..side {
+            for c in [1, 2] {
+                let across = at(x + 4, y, c) - at(x + side - 4, y, c);
+                let down = at(x, y + 4, c) - at(x, y + side - 4, c);
+                out.extend([across, down].map(|d| (127.5 + d).round().clamp(0.0, 255.0) as u8));
+            }
+        }
+    }
+    out
 }
 
 /// Mip levels of the tiling noise, by box filter.

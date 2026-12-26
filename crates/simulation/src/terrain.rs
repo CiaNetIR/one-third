@@ -95,7 +95,7 @@ fn airfield(north: f64, east: f64) -> Option<(&'static iran::Airport, f64)> {
 }
 
 fn iran_height(north: f64, east: f64) -> f64 {
-    let natural = iran::natural_height(north, east);
+    let natural = iran::level_sites(north, east, iran::natural_height(north, east));
     let Some((airport, level)) = airfield(north, east) else {
         return natural;
     };

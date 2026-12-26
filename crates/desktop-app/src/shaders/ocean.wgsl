@@ -127,12 +127,19 @@ const SWELL = array<vec4f, 6>(
     let lace2 = textureSampleLevel(noise_map, tiled, world / 5.3 - t * 0.02, log2(max(pixel * 1024.0 / 5.3, 1.0)));
     let web = smoothstep(0.42, 0.70, lace.b * 0.6 + lace2.b * 0.55);
     let caps = smoothstep(0.115, 0.20, bend * 0.55 + i.crest * 0.05) * smoothstep(0.52, 0.74, lace.g + 0.12 * gust) * exp(-pixel * 0.8);
-    let surf_phase = sin(bed * 1.35 - t * 0.85 + lace.r * 6.0);
-    let surf = smoothstep(4.2, 0.0, bed) * (0.35 + 0.65 * smoothstep(-0.1, 0.8, surf_phase));
-    let edge = smoothstep(0.9, 0.0, bed);
+    // Way to the beach in metres: flat shallows must not turn into foam.
+    var shore = 1e4;
+    if (bed < 6.0) {
+        let gx = land(place + vec2f(25.0, 0.0)).x - land(place - vec2f(25.0, 0.0)).x;
+        let gy = land(place + vec2f(0.0, 25.0)).x - land(place - vec2f(0.0, 25.0)).x;
+        shore = bed / max(length(vec2f(gx, gy)) / 50.0, 0.002);
+    }
+    let surf_phase = sin(shore * 0.16 - t * 0.85 + lace.r * 6.0);
+    let surf = smoothstep(42.0, 4.0, shore) * (0.35 + 0.65 * smoothstep(-0.1, 0.8, surf_phase));
+    let edge = smoothstep(9.0, 0.0, shore);
     // Lacy foam lines left behind the surf, drifting with the waves.
     let lace3 = textureSampleLevel(noise_map, tiled, world / 2.4 + t * vec2f(-0.01, 0.015), log2(max(pixel * 1024.0 / 2.4, 1.0)));
-    let lace_foam = smoothstep(3.0, 0.3, bed) * smoothstep(0.55, 0.72, lace3.g * 0.6 + lace2.b * 0.5) * exp(-pixel * 3.0);
+    let lace_foam = smoothstep(24.0, 3.0, shore) * smoothstep(0.55, 0.72, lace3.g * 0.6 + lace2.b * 0.5) * exp(-pixel * 3.0);
     let foam = clamp(caps * web * 1.4 + surf * web * 1.25 + edge * 0.85 + lace_foam * 0.55, 0.0, 1.0) * step(depth_here, 2.0);
     color = mix(color, (g.sun_color.rgb * lit * max(g.sun.y, 0.0) + irradiance(n)) * 0.72 / PI * 1.05, foam);
     color = overcast(color, place);

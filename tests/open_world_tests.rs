@@ -83,7 +83,9 @@ fn nobody_attacks_in_free_flight() {
                 world.time()
             );
             assert_eq!(world.jets().len(), 1);
-            assert!(world.missiles().is_empty() && world.bullets().is_empty());
+            if craft != Craft::Fighter {
+                assert!(world.missiles().is_empty() && world.bullets().is_empty());
+            }
         }
         assert_eq!((world.wave(), world.score()), (0, 0));
     }

@@ -102,6 +102,7 @@ impl Game {
             flares: (held | pressed) & button::FLARES != 0,
             next_target: pressed & button::NEXT_TARGET != 0,
             switch_weapon: pressed & button::SWITCH_WEAPON != 0,
+            ..PlayerInput::default()
         };
         for _ in 0..plan.steps {
             self.world.step(&input, FIXED_TIMESTEP);
@@ -443,9 +444,14 @@ fn encode(event: &Event) -> [f32; 10] {
         } => (9.0, position, [sink_rate as f32, 0.0, 0.0], DVec3::ZERO),
         Event::Gear { down } => (10.0, DVec3::ZERO, [flag(down), 0.0, 0.0], DVec3::ZERO),
         // The browser client has no peaceful mode and ignores these.
-        Event::Docked | Event::Space { .. } | Event::Landmark { .. } => {
-            (12.0, DVec3::ZERO, [0.0; 3], DVec3::ZERO)
-        }
+        Event::Docked
+        | Event::Space { .. }
+        | Event::Landmark { .. }
+        | Event::Rearmed
+        | Event::EnteredCar { .. }
+        | Event::LeftCar
+        | Event::MustStop
+        | Event::Bump { .. } => (12.0, DVec3::ZERO, [0.0; 3], DVec3::ZERO),
         Event::Serviced => (11.0, DVec3::ZERO, [0.0; 3], DVec3::ZERO),
         Event::Wave { number } => (8.0, DVec3::ZERO, [number as f32, 0.0, 0.0], DVec3::ZERO),
     };

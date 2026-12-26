@@ -64,9 +64,17 @@ fn ceiling(north: f64, east: f64) -> f64 {
 
 /// Free space around a landmark in metres.
 fn near_landmark(north: f64, east: f64) -> bool {
-    [(iran::AZADI, 330.0), (iran::MILAD, 190.0)]
-        .iter()
-        .any(|(place, reach)| (north - place.north).hypot(east - place.east) < *reach)
+    [
+        (iran::AZADI, 330.0),
+        (iran::MILAD, 190.0),
+        (iran::HARBOUR, 215.0),
+    ]
+    .iter()
+    .any(|(place, reach)| (north - place.north).hypot(east - place.east) < *reach)
+        || CITIES.iter().any(|city| {
+            let (n, e) = iran::mosque(city);
+            (north - n).hypot(east - e) < 60.0
+        })
 }
 
 /// Whether a block lies in a city at all; parks count.
@@ -233,8 +241,32 @@ pub fn is_inside(north: f64, east: f64, altitude: f64) -> bool {
     if up < 46.0 && n.abs() < 9.0 && e.abs() < 11.0 && !(up < 20.0 && e.abs() < 8.0) {
         return true;
     }
+    // The terrace of Persepolis is a solid block of stone.
+    if iran::terrace_gap(north, east) < 0.0
+        && altitude < terrain::height(north, east) + iran::TERRACE_HEIGHT
+    {
+        return true;
+    }
+    // Rows of merchant houses stand along the old port.
+    let (inland, along) = iran::harbour_place(north, east);
+    let row = (21.0..39.0).contains(&inland) || (57.0..75.0).contains(&inland);
+    if row && along.abs() < 107.0 && altitude < iran::QUAY + 10.0 {
+        return true;
+    }
     if altitude > terrain::height(north, east) + 240.0 || iran::city_weight(north, east) <= 0.0 {
         return false;
+    }
+    let mosque = |city: &iran::City| {
+        let (n, e) = iran::mosque(city);
+        let (n, e) = (north - n, east - e);
+        let up = altitude - terrain::height(north - n, east - e);
+        let hall = (6.0..28.0).contains(&n) && e.abs() < 17.0 && up < 12.0;
+        let dome = (n - 18.0).hypot(e) < 8.8 && up < 27.0;
+        let minaret = (n - 3.2).hypot(e.abs() - 9.2) < 2.2 && up < 38.0;
+        hall || dome || minaret
+    };
+    if CITIES.iter().any(mosque) {
+        return true;
     }
     let block = |v: f64| (v / BLOCK).floor() as i64;
     buildings(block(north), block(east)).any(|b| {

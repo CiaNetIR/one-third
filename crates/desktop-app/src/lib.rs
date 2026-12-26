@@ -12,6 +12,7 @@ mod app;
 mod assets;
 mod commands;
 mod compress;
+mod drive;
 mod effects;
 mod friends;
 mod game;
@@ -26,6 +27,7 @@ mod lobby;
 mod menu;
 mod mission;
 mod overlay;
+mod pace;
 mod render;
 #[cfg(not(target_os = "ios"))]
 mod shots;

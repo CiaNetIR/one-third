@@ -20,7 +20,17 @@ const CITY = array<vec4f, 11>(
     vec4f(-38500.0, -145600.0, 1500.0, 1500.0), vec4f(-29350.0, -170450.0, 1100.0, 1000.0),
     vec4f(-44950.0, -172700.0, 1200.0, 1000.0));
 
-fn tex(p: vec2f, scale: f32) -> vec4f { return textureSample(noise_map, tiled, p / whole(scale)); }
+// Noise at a scale in metres. The size of the pixel comes along, because
+// most of these reads are inside a branch.
+struct Span { x: vec2f, y: vec2f };
+fn tex(p: vec2f, scale: f32, s: Span) -> vec4f {
+    let k = 1.0 / whole(scale);
+    return textureSampleGrad(noise_map, soft, p * k, s.x * k, s.y * k);
+}
+// Slopes of the same noise.
+fn relief(p: vec2f, k: f32, s: Span) -> vec4f {
+    return (textureSampleGrad(slope_map, soft, p * k, s.x * k, s.y * k) - 0.5) * 2.0;
+}
 
 fn city_weight(world: vec2f) -> f32 {
     var most = 0.0;
@@ -68,20 +78,26 @@ fn streets(world: vec2f, pixel: f32, grain: f32) -> vec3f {
     let lush = smoothstep(0.22, 0.72, green);
     let iran = select(0.0, 1.0, world.z < -45000.0);
     var n = normalize(i.normal);
-    let broad = textureSample(noise_map, tiled, world.xz / 2300.0);
-    let mid = tex(p, 260.0);
-    let vast = textureSample(noise_map, tiled, world.xz / 31000.0);
-    let near = tex(p, 23.0);
-    let fine = tex(p, 3.1);
+    let span = Span(dpdx(i.rel.xz), dpdy(i.rel.xz));
+    let rise = vec2f(dpdx(i.rel.y), dpdy(i.rel.y));
+    let broad = textureSampleGrad(noise_map, soft, world.xz / 2300.0, span.x / 2300.0, span.y / 2300.0);
+    let mid = tex(p, 260.0, span);
+    let vast = textureSampleLevel(noise_map, soft, world.xz / 31000.0, 0.0);
+    let near = tex(p, 23.0, span);
+    // Far away the small scales average out, so they are not read at all.
+    var fine = vec4f(0.5);
+    if (d < 650.0) { fine = tex(p, 3.1, span); }
     let detail = mix(mix(0.5, mid.b, 0.8), near.g, exp(-d / 520.0));
     let grain = mix(0.5, fine.b, exp(-d / 130.0));
     // Micro scales: clumps of grass, pebbles and soil crumbs, faded by the
     // pixel footprint so they never shimmer at a distance.
     let pixel = d * 1.2 * g.size.w;
-    let micro = tex(p, 0.85);
-    let crumb = tex(p + vec2f(31.0, 17.0), 2.6);
     let km = exp(-pixel * 2.2);
     let kc = exp(-pixel * 0.7);
+    var micro = vec4f(0.5);
+    var crumb = vec4f(0.5);
+    if (km > 0.02) { micro = mix(micro, tex(p, 0.85, span), smoothstep(0.02, 0.08, km)); }
+    if (kc > 0.05) { crumb = mix(crumb, tex(p + vec2f(31.0, 17.0), 2.6, span), smoothstep(0.05, 0.15, kc)); }
     let slope = 1.0 - n.y;
     let h = world.y + (mid.r - 0.5) * 26.0;
 
@@ -107,14 +123,22 @@ fn streets(world: vec2f, pixel: f32, grain: f32) -> vec3f {
     let bare = smoothstep(0.60, 0.74, near.r * 0.6 + crumb.b * 0.4) * (1.0 - smoothstep(0.16, 0.34, slope));
     let dirt = vec3f(0.27, 0.21, 0.135) * (0.65 + 0.4 * grain + 0.35 * crumb.g * kc + 0.25 * micro.r * km);
     ground = mix(ground, dirt, bare * 0.85);
-    let layers = textureSample(noise_map, tiled, vec2f(dot(world.xz, vec2f(0.6, 0.8)), world.y * 2.2) / 190.0);
-    var stone = mix(vec3f(0.17, 0.155, 0.135), vec3f(0.29, 0.27, 0.24), layers.g) * (0.55 + 0.6 * detail + 0.35 * grain);
-    // Triplanar cliff detail: strata bands and cracks projected from the side
-    // that faces the slope, so steep faces never stretch the top-down noise.
+    // Cliffs are read only where the ground is steep enough to show them.
     let an = abs(n);
-    let side_uv = select(vec2f(p.x, world.y), vec2f(p.y, world.y), an.x > an.z);
-    let cliff = tex(side_uv, 38.0);
-    let cliff_fine = tex(side_uv * vec2f(1.0, 0.35) + vec2f(5.0, 0.0), 6.5);
+    let facing = an.x > an.z;
+    let side_uv = select(vec2f(p.x, world.y), vec2f(p.y, world.y), facing);
+    let side = Span(vec2f(select(span.x.x, span.x.y, facing), rise.x), vec2f(select(span.y.x, span.y.y, facing), rise.y));
+    let rocks = slope + (detail - 0.5) * 0.16 > 0.158 || slope > 0.158;
+    var layers = vec4f(0.5); var cliff = vec4f(0.5); var cliff_fine = vec4f(0.5);
+    if (rocks) {
+        let turned = vec2f(0.6, 0.8);
+        layers = textureSampleGrad(noise_map, soft, vec2f(dot(world.xz, turned), world.y * 2.2) / 190.0,
+            vec2f(dot(span.x, turned), rise.x * 2.2) / 190.0, vec2f(dot(span.y, turned), rise.y * 2.2) / 190.0);
+        cliff = tex(side_uv, 38.0, side);
+        let flat_ = vec2f(1.0, 0.35);
+        cliff_fine = tex(side_uv * flat_ + vec2f(5.0, 0.0), 6.5, Span(side.x * flat_, side.y * flat_));
+    }
+    var stone = mix(vec3f(0.17, 0.155, 0.135), vec3f(0.29, 0.27, 0.24), layers.g) * (0.55 + 0.6 * detail + 0.35 * grain);
     let strata = 0.5 + 0.5 * sin(world.y * 0.55 + cliff.r * 7.0 + cliff_fine.g * 2.0);
     let crack = smoothstep(0.46, 0.50, abs(cliff_fine.b - 0.5) + 0.0) ;
     let steep = smoothstep(0.18, 0.40, slope);
@@ -149,28 +173,20 @@ fn streets(world: vec2f, pixel: f32, grain: f32) -> vec3f {
     albedo = mix(albedo, mix(arid, grass, 0.35 + 0.65 * lush), lawn);
 
     // Relief from the same noise, in world space.
-    let e = 1.2 / 1024.0;
     let k1 = exp(-d / 520.0) * (1.0 - 0.6 * snow);
-    let q1 = p / whole(47.0);
-    let q2 = p / whole(3.1);
-    let s1 = vec2f(textureSample(noise_map, tiled, q1 + vec2f(e * 6.0, 0.0)).g - textureSample(noise_map, tiled, q1 - vec2f(e * 6.0, 0.0)).g,
-                   textureSample(noise_map, tiled, q1 + vec2f(0.0, e * 6.0)).g - textureSample(noise_map, tiled, q1 - vec2f(0.0, e * 6.0)).g);
-    let s2 = vec2f(textureSample(noise_map, tiled, q2 + vec2f(e * 3.0, 0.0)).b - textureSample(noise_map, tiled, q2 - vec2f(e * 3.0, 0.0)).b,
-                   textureSample(noise_map, tiled, q2 + vec2f(0.0, e * 3.0)).b - textureSample(noise_map, tiled, q2 - vec2f(0.0, e * 3.0)).b);
+    let k2 = exp(-d / 110.0);
+    var s1 = vec2f(0.0); var s2 = vec2f(0.0); var s4 = vec2f(0.0);
+    if (d < 2100.0) { s1 = relief(p, 1.0 / whole(47.0), span).xy * 1.7; }
+    if (d < 420.0) { s2 = relief(p, 1.0 / whole(3.1), span).zw * 0.9; }
     // Gullies and ledges that still show from the air.
-    let q3 = world.xz / 830.0 + (broad.rg - 0.5) * 0.35;
-    let s3 = vec2f(textureSample(noise_map, tiled, q3 + vec2f(e * 4.0, 0.0)).g - textureSample(noise_map, tiled, q3 - vec2f(e * 4.0, 0.0)).g,
-                   textureSample(noise_map, tiled, q3 + vec2f(0.0, e * 4.0)).g - textureSample(noise_map, tiled, q3 - vec2f(0.0, e * 4.0)).g);
+    let s3 = relief(world.xz + (broad.rg - 0.5) * 290.0, 1.0 / 830.0, span).xy * 1.2;
     let rocky = mix(1.0, 3.2, smoothstep(0.14, 0.34, slope)) * mix(1.0, 0.25, lawn) * (1.0 - 0.85 * paved);
     // Crumbs, pebbles and grass clumps close to the camera.
-    let q4 = p / whole(2.6);
-    let s4 = vec2f(textureSample(noise_map, tiled, q4 + vec2f(e * 3.0, 0.0)).g - textureSample(noise_map, tiled, q4 - vec2f(e * 3.0, 0.0)).g,
-                   textureSample(noise_map, tiled, q4 + vec2f(0.0, e * 3.0)).g - textureSample(noise_map, tiled, q4 - vec2f(0.0, e * 3.0)).g);
-    let q5 = side_uv / 6.5;
-    let s5 = vec2f(textureSample(noise_map, tiled, q5 + vec2f(e * 3.0, 0.0)).b - textureSample(noise_map, tiled, q5 - vec2f(e * 3.0, 0.0)).b,
-                   textureSample(noise_map, tiled, q5 + vec2f(0.0, e * 3.0)).b - textureSample(noise_map, tiled, q5 - vec2f(0.0, e * 3.0)).b);
-    let cliff_bump = select(vec3f(s5.x, 0.6 * s5.y, 0.0), vec3f(0.0, 0.6 * s5.y, s5.x), an.x > an.z) * steep * kc * 2.2;
-    let bump = (s1 * 2.6 * rocky * k1 + s2 * 1.1 * exp(-d / 110.0)) + s3 * 1.5 * max(rocky - 0.6, 0.0) * (1.0 - 0.5 * snow) * (1.0 - lawn)
+    if (kc > 0.05) { s4 = relief(p, 1.0 / whole(2.6), span).xy * 0.9 * smoothstep(0.05, 0.15, kc); }
+    var s5 = vec2f(0.0);
+    if (rocks && kc > 0.05) { s5 = relief(side_uv, 1.0 / 6.5, side).zw * 0.9; }
+    let cliff_bump = select(vec3f(s5.x, 0.6 * s5.y, 0.0), vec3f(0.0, 0.6 * s5.y, s5.x), facing) * steep * kc * 2.2;
+    let bump = (s1 * 2.6 * rocky * k1 + s2 * 1.1 * k2) + s3 * 1.5 * max(rocky - 0.6, 0.0) * (1.0 - 0.5 * snow) * (1.0 - lawn)
         + s4 * 1.6 * kc * (1.0 - 0.5 * snow);
     n = normalize(n - vec3f(bump.x, 0.0, bump.y) - cliff_bump);
 

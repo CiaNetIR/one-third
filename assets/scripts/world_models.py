@@ -6,6 +6,7 @@ The builders use the toolkit of `generate_models.py`, which passes itself in as
 
 import math
 
+import brand
 import numpy as np
 
 TAU = math.tau
@@ -56,20 +57,13 @@ def streaks(rng, h, w, along, across):
     return out / max(out.std(), 1e-9) / 2
 
 
-def stamp(canvas, art, row, column, colour):
-    """Paints a coverage array centred at a texel."""
-    h, w = art.shape
-    r, c = int(row - h / 2), int(column - w / 2)
-    part = canvas[r : r + h, c : c + w]
-    part += (np.array(colour)[None, None] - part) * art[: part.shape[0], : part.shape[1], None]
-
-
 # --------------------------------------------------------------------------
 # Airliner
 # --------------------------------------------------------------------------
 
 SHIFT = -7.2  # the airliner's centre of mass is 17 m behind its nose
 LINER = 37.4
+LIVERY = (0.004, 0.070, 0.285)  # a deeper tone of the blue in the emblem
 
 
 def liner_radius(s):
@@ -93,12 +87,12 @@ def paint_liner(kit):
     colour = np.ones((h, w, 3)) * np.array((0.86, 0.87, 0.88))
     belly = up[:, None] < -0.62
     colour = np.where(belly[..., None], np.array((0.50, 0.53, 0.56)), colour)
-    # Turquoise sweep that climbs from the belly to the tail, edged in gold.
+    # Blue sweep that climbs from the belly to the tail, edged in light blue.
     edge = -0.66 + 0.04 * s + 1.75 * np.clip((s - 24.5) / 10, 0, 1) ** 1.4
     sweep = np.clip((edge[None] - up[:, None]) * 60, 0, 1)[..., None] * (s > 5.0)[None, :, None]
-    colour = colour + (np.array((0.0, 0.30, 0.36)) - colour) * sweep
+    colour = colour + (np.array(LIVERY) - colour) * sweep
     line = np.exp(-(((edge[None] - up[:, None]) / 0.022) ** 2))[..., None] * (s > 5.0)[None, :, None]
-    colour = colour + (np.array((0.72, 0.50, 0.12)) - colour) * line
+    colour = colour + (np.array((0.10, 0.42, 0.78)) - colour) * line
     height, rough, metal = np.zeros((h, w)), np.full((h, w), 0.24), np.zeros((h, w))
     # Frames, lap joints and rivets.
     for k in np.arange(2.0, LINER, 1.07):
@@ -138,19 +132,6 @@ def paint_liner(kit):
             for band in (slice(c0, c0 + 3), slice(c1 - 3, c1)):
                 height[r0:r1, band] -= 1.5
                 colour[r0:r1, band] *= 0.55
-        for at, half, off in ((1.92, 0.24, 0.085), (2.42, 0.22, 0.135), (2.92, 0.21, 0.175)):
-            pane(at, 0.5 - off if side < 0.5 else 0.5 + off, half, 0.021)
-    # Titles read towards the tail on the left and towards the nose on the right.
-    title, word = kit.stencil("CIANET", 0.92 * h / 12.44), kit.stencil("AIR DOMINION", 0.36 * h / 12.44)
-    stretch = ppm / (h / 12.44)
-    widen = lambda a: a[:, (np.arange(int(a.shape[1] * stretch)) / stretch).astype(int)]
-    title, word = widen(title), widen(word)
-    navy = (0.012, 0.045, 0.11)
-    for v0, flip in ((0.655, False), (0.345, True)):
-        turn = (lambda a: a[::-1, ::-1]) if flip else (lambda a: a)
-        # Rows grow over the top, so the left side needs the mirrored order.
-        stamp(colour, turn(title[::-1]), v0 * h, 10.7 * ppm, navy)
-        stamp(colour, turn(word[::-1]), (v0 + (0.012 if flip else -0.012)) * h, 16.9 * ppm, navy)
     dirt = streaks(rng, h, w, 14, 160)
     colour *= (1 + 0.025 * dirt - 0.10 * np.clip(-up[:, None] - 0.3, 0, 1) * np.clip(dirt + 0.6, 0, 1.4))[..., None]
     rough += 0.05 * np.clip(dirt, -1, 1.5)
@@ -193,7 +174,7 @@ def build_airliner(kit):
     b, pt = kit.Builder("airliner"), kit.pt
     livery = kit.material("livery", (0.9, 0.9, 0.9), 0, 0.3, images=paint_liner(kit))
     wing = kit.material("tile_wing", (0.6, 0.62, 0.64), 0.2, 0.4, images=panel_images(kit, "wing", (0.52, 0.55, 0.58), 1024, 6, 5, 0.36, 0.25))
-    teal = kit.material("tile_teal", (0.0, 0.3, 0.36), 0, 0.3, images=panel_images(kit, "teal", (0.0, 0.30, 0.36), 1024, 6, 6, 0.28))
+    teal = kit.material("tile_teal", LIVERY, 0, 0.3, images=panel_images(kit, "teal", LIVERY, 1024, 6, 6, 0.28))
     white = kit.material("cowl", (0.86, 0.87, 0.88), 0, 0.24)
     chrome = kit.material("chrome", (0.72, 0.73, 0.75), 1.0, 0.14)
     dark = kit.material("dark", (0.02, 0.022, 0.025), 0.1, 0.7)
@@ -278,11 +259,69 @@ def build_airliner(kit):
             b.rod("brace", pt(x, s - 0.95, pivot_z - 0.1), pt(x, s, ground + radius + 0.95), 0.06, strut, 12)
             b.rod("link", pt(x, s + 0.18, ground + radius + 0.75), pt(x, s + 0.34, ground + radius + 0.42), 0.035, strut, 10)
             b.rod("link", pt(x, s + 0.34, ground + radius + 0.42), pt(x, s + 0.1, ground + radius + 0.05), 0.035, strut, 10)
+            # The door of the wheel well is bolted to the strut.
+            for q in (-1, 1) if x == 0 else (math.copysign(1, x),):
+                b.box("door", pt(x + q * (0.30 if x == 0 else 0.26), s, pivot_z - 0.55), (0.03, 0.8 if x == 0 else 1.0, 0.75 if x == 0 else 1.05), white, bevel=0.01)
             for q in (-1, 1):
                 b.wheel(pt(x + q * pair, s, ground + radius), radius, 0.36 if radius > 0.5 else 0.22, tyre, strut)
     leg("gear_nose", 0.0, 5.5 + SHIFT, -1.55, -3.55, 0.38, 0.23, (1, 0, 0))
     leg("gear_main_R", 3.8, 18.2 + SHIFT, -1.25, -3.55, 0.57, 0.46, (0, 1, 0))
     leg("gear_main_L", -3.8, 18.2 + SHIFT, -1.25, -3.55, 0.57, 0.46, (0, -1, 0))
+    # Flight deck: six panes in a dark frame that follow the nose.
+    glass = kit.material("window", (0.010, 0.014, 0.020), 0.3, 0.05)
+    frame = kit.material("frame", (0.035, 0.038, 0.042), 0.4, 0.45)
+
+    def on_nose(s, a, lift):
+        r = liner_radius(s) + lift
+        return pt(r * math.sin(a), s + SHIFT, liner_centre(s) + r * math.cos(a))
+
+    panes = (
+        ((1.50, 0.035), (1.66, 0.76), (2.52, 0.60), (2.42, 0.035)),
+        ((1.72, 0.83), (2.24, 1.22), (3.02, 0.98), (2.58, 0.66)),
+        ((2.34, 1.27), (3.12, 1.32), (3.56, 1.08), (3.10, 1.03)),
+    )
+    for corners in panes:
+        quad = np.array(corners)
+        mid = quad.mean(axis=0)
+        for side in (-1, 1):
+            for grow, mat, lift in ((1.10, frame, 0.004), (0.94, glass, 0.012)):
+                edge = mid + (quad - mid) * grow
+                verts = []
+                for i in range(9):
+                    for j in range(9):
+                        low = edge[0] + (edge[1] - edge[0]) * j / 8
+                        high = edge[3] + (edge[2] - edge[3]) * j / 8
+                        s, a = low + (high - low) * i / 8
+                        verts.append(on_nose(s, side * a, lift))
+                faces = [(i * 9 + j, i * 9 + j + 1, i * 9 + j + 10, i * 9 + j + 9) for i in range(8) for j in range(8)]
+                sheet = b.mesh("windscreen", verts, faces, mat, 60)
+                if sheet.data.polygons[30].normal.z < 0:
+                    sheet.data.flip_normals()
+        if corners is panes[0]:
+            for side in (-1, 1):
+                b.rod("wiper", on_nose(1.52, side * 0.10, 0.03), on_nose(2.05, side * 0.42, 0.03), 0.012, frame, 8)
+
+    # The emblem of CiaNet: titles on the hull, a flag by the door, the logo
+    # on the fin, the engines and the winglets.
+    inks = brand.inks(kit)
+    skin = brand.surface_of([hull])
+    fins = brand.surface_of([p for p in b.parts if p.name.startswith(("fin", "rudder"))])
+    cowls = brand.surface_of([p for p in b.parts if p.name.startswith("cowl")])
+    tips = brand.surface_of([p for p in b.parts if p.name.startswith("winglet")])
+    for side in (-1, 1):
+        ahead = (0, side, 0)
+        a = math.radians(36)
+        up = (-side * math.sin(a), 0, math.cos(a))
+        brand.title(b, inks, brand.onto(skin, pt(side * 1.98 * math.cos(a), 10.4 + SHIFT, 1.98 * math.sin(a)), ahead, up, 2.0), 1.42, lift=0.008, step=0.12)
+        brand.banner(b, inks, brand.onto(skin, pt(side * 1.9, 4.2 + SHIFT, -0.42), ahead, (0, 0, 1), 2.0), 0.36, step=0.08)
+        blue, white_ink = inks
+        tail = brand.onto(fins, pt(0, 33.15 + SHIFT, 4.25), ahead, (0, 0, 1), 2.0)
+        brand.decal(b, "logo", brand.moved(brand.MARK, 0, 0, 2.5), tail, white_ink, 0.008, 0.25)
+        for engine in (-1, 1):
+            cowling = brand.onto(cowls, pt(engine * 5.75, 12.0 + SHIFT, -1.95), ahead, (0, 0, 1), 1.5)
+            brand.title(b, inks, cowling, 0.52, lift=0.006, step=0.1)
+            tip = brand.onto(tips, pt(engine * 17.0, 21.35 + SHIFT, 1.55), ahead, (0, 0, 1), 0.6)
+            brand.decal(b, "logo", brand.moved(brand.MARK, 0, 0, 0.55), tip, white_ink, 0.006, 0.2)
     return b
 
 
@@ -311,7 +350,7 @@ def paint_ship(kit):
     colour = np.ones((h, w, 3)) * np.array((0.80, 0.81, 0.82))
     height, rough, metal = np.zeros((h, w)), np.full((h, w), 0.46), np.zeros((h, w))
     # Black heat-shield tiles below and around the nose, with a stepped edge.
-    step, tile = 34, np.array((0.030, 0.031, 0.035))
+    step, tile = 40, np.array((0.030, 0.031, 0.035))
     rows, cols = np.arange(h) // step, np.arange(w) // step
     shade = 1 + 0.32 * rng.normal(size=(h // step + 1, w // step + 1))
     edge = -0.10 + 0.95 * np.clip(1 - s / 2.6, 0, 1) - 0.12 * np.clip((s - 8) / 7, 0, 1)
@@ -320,7 +359,7 @@ def paint_ship(kit):
     colour = np.where(dark[..., None], tile * shade[rows][:, cols][..., None], colour)
     rough = np.where(dark, 0.55 + 0.08 * shade[rows][:, cols], rough)
     for cut in ((slice(None), slice(0, None, step)), (slice(0, None, step), slice(None))):
-        height[cut] -= np.where(dark[cut], 2.2, 0.55)
+        height[cut] -= np.where(dark[cut], 3.0, 0.9)
         colour[cut] *= np.where(dark[cut], 0.45, 0.93)[..., None]
     # Payload-bay doors, hinge lines and radiator panels on the back.
     inside = lambda a, c0, c1: (a >= c0) & (a <= c1)
@@ -335,13 +374,9 @@ def paint_ship(kit):
         height[cut] -= 2.4
         colour[cut] *= 0.45
     stripe = np.exp(-(((up - 0.16) / 0.03) ** 2))[:, None] * inside(s, 3.4, 14.6)[None]
-    colour += (np.array((0.0, 0.32, 0.38)) - colour) * (stripe * ~dark)[..., None]
+    colour += (np.array(LIVERY) - colour) * (stripe * ~dark)[..., None]
     gold = np.exp(-(((up - 0.235) / 0.010) ** 2))[:, None] * inside(s, 3.4, 14.6)[None]
-    colour += (np.array((0.72, 0.48, 0.10)) - colour) * (gold * ~dark)[..., None]
-    word = kit.stencil("CIANET", 90)
-    word = word[:, (np.arange(int(word.shape[1] * 1.9)) / 1.9).astype(int)]
-    stamp(colour, word[::-1], 0.695 * h, 8.6 * ppm, (0.012, 0.045, 0.11))
-    stamp(colour, word[:, ::-1], 0.305 * h, 8.6 * ppm, (0.012, 0.045, 0.11))
+    colour += (np.array((0.10, 0.42, 0.78)) - colour) * (gold * ~dark)[..., None]
     dirt = streaks(rng, h, w, 10, 220)
     colour *= (1 + 0.035 * dirt)[..., None]
     return skin_images(kit, "ship", colour, np.clip(rough + 0.05 * dirt, 0.05, 1), metal, height)
@@ -454,6 +489,35 @@ def build_spacecraft(kit):
     leg("gear_nose", 0.0, 3.3 + SHIP_SHIFT, -0.75, 0.30, (1, 0, 0))
     leg("gear_main_R", 2.3, 9.7 + SHIP_SHIFT, -0.70, 0.40, (1, 0, 0))
     leg("gear_main_L", -2.3, 9.7 + SHIP_SHIFT, -0.70, 0.40, (1, 0, 0))
+
+    # A black surround joins the windows into one visor.
+    for side in (-1, 1):
+        verts = []
+        for i in range(15):
+            for j in range(15):
+                a = 0.012 + 1.13 * j / 14
+                s = 2.50 + 0.30 * (j / 14) + (1.42 - 0.30 * (j / 14)) * i / 14
+                wide, top, _ = ship_shape(s)
+                c, d = math.sin(a), math.cos(a)
+                q = (abs(c) ** 2.35 + abs(d) ** 2.35) ** (-1 / 2.35)
+                verts.append(pt(side * (wide * q * c + 0.006 * c), s + SHIP_SHIFT, top * q * d + 0.006 * d))
+        faces = [(i * 15 + j, i * 15 + j + 1, i * 15 + j + 16, i * 15 + j + 15) for i in range(14) for j in range(14)]
+        visor = b.mesh("visor", verts, faces, frame, 60)
+        if visor.data.polygons[90].normal.z < 0:
+            visor.data.flip_normals()
+
+    # The emblem of CiaNet on the flanks, the fin, the bay doors and the wings.
+    inks = brand.inks(kit)
+    skin = brand.surface_of([hull])
+    tail = brand.surface_of([p for p in b.parts if p.name.startswith(("fin", "rudder"))])
+    wings = brand.surface_of([p for p in b.parts if p.name.startswith("wing_") or p.name.startswith("wing")])
+    for side in (-1, 1):
+        ahead = (0, side, 0)
+        a = math.radians(24)
+        up = (-side * math.sin(a), 0, math.cos(a))
+        brand.title(b, inks, brand.onto(skin, pt(side * 1.75, 7.7 + SHIP_SHIFT, 0.78), ahead, up, 2.5), 0.86, lift=0.006, step=0.1)
+        brand.banner(b, inks, brand.onto(tail, pt(0, 14.05 + SHIP_SHIFT, 2.1), ahead, (0, 0, 1), 1.5), 0.40, step=0.1)
+        brand.title(b, inks, brand.onto(wings, pt(side * 3.7, 12.6 + SHIP_SHIFT, -0.4), (1, 0, 0), (0, 1, 0), 1.0), 0.55, True, 0.006, 0.1)
     return b
 
 

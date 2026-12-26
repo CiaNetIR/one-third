@@ -22,6 +22,7 @@ use crate::lobby::{Lobby, Outcome};
 use crate::menu::{Choice, Page, Screen, Settings};
 use crate::mission::Mission;
 use crate::overlay::{Align, WHITE};
+use crate::pace::Pacer;
 use crate::render::{Detail, Renderer};
 use crate::sound::Sound;
 use crate::splash::Splash;
@@ -155,6 +156,7 @@ struct App {
     last: Instant,
     /// Smoothed frame time in seconds.
     pace: f64,
+    pacer: Pacer,
     show_stats: bool,
     missions: u32,
     failure: Option<String>,
@@ -182,6 +184,7 @@ pub(crate) fn run(options: Options) -> Result<(), String> {
         last: Instant::now(),
         pace: 0.0,
         show_stats: false,
+        pacer: Pacer::default(),
         missions: 0,
         failure: None,
     };
@@ -302,6 +305,7 @@ impl App {
                 ..Default::default()
             });
         } else {
+            self.input.driving = self.session.world.driving().is_some();
             let controls = if self.menu.is_none() {
                 self.input.controls(dt)
             } else {
@@ -436,7 +440,8 @@ impl ApplicationHandler for App {
                         }
                     }
                 }
-                self.update(dt, event_loop);
+                let step = self.pacer.even(dt);
+                self.update(step, event_loop);
                 self.draw();
             }
             _ => {}

@@ -30,6 +30,8 @@ struct Globals {
 @group(0) @binding(6) var cloud_noise: texture_3d<f32>;
 @group(0) @binding(7) var far_map: texture_2d<f32>;     // the same for the whole map, and greenery
 @group(0) @binding(8) var earth_map: texture_2d<f32>;   // height by longitude and latitude
+@group(0) @binding(9) var slope_map: texture_2d<f32>;   // slopes of noise_map: green in xy, blue in zw
+@group(0) @binding(10) var soft: sampler;             // repeats, with little anisotropy
 
 const PI = 3.14159265;
 const ROOT_SIZE = 655360.0;
@@ -234,6 +236,7 @@ fn shade(s: Surface, rel: vec3f, sunlight: f32) -> vec3f {
     for (var i = 0; i < 4; i++) {
         let d = g.light[i].xyz - rel;
         let r = max(length(d), 0.6);
+        if (r >= g.light[i].w) { continue; }
         let fall = max(1.0 - r / max(g.light[i].w, 0.1), 0.0);
         color += g.light_color[i].rgb * diffuse / PI * (max(dot(n, d / r), 0.0) * 0.85 + 0.15) * fall * fall / (r * r);
     }
@@ -243,5 +246,9 @@ fn shade(s: Surface, rel: vec3f, sunlight: f32) -> vec3f {
     var spec = sky(normalize(r + vec3f(0.0, 0.02, 0.0)), s.rough * 6.5) * env_brdf(f0, s.rough, nv) * horizon * mix(s.ao, 1.0, 0.25);
     // Metallic skins mirror the sky more clearly at grazing angles.
     spec *= 1.0 + 0.30 * s.metal;
+    // Low sun behind an object draws a bright line along its edge.
+    let behind = smoothstep(-0.25, 0.85, -dot(v, l));
+    let rim = pow(1.0 - nv, 5.0) * behind * clamp(dot(n, l) + 0.35, 0.0, 1.0) * (1.0 - s.through) * (1.0 - s.rough * 0.6);
+    color += g.sun_color.rgb * sunlight * rim * mix(0.10, 0.22, s.metal);
     return color + ambient + spec;
 }

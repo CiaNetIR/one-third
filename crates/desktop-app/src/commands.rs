@@ -1,5 +1,7 @@
 //! What the player wants, independent of the input device.
 
+use simulation::DriveInput;
+
 /// Pilot commands of one frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Controls {
@@ -17,6 +19,10 @@ pub(crate) struct Controls {
     pub(crate) gear: bool,
     pub(crate) flaps: bool,
     pub(crate) camera: bool,
+    /// Change between the aircraft and a car.
+    pub(crate) enter: bool,
+    /// Commands for a car.
+    pub(crate) drive: DriveInput,
     /// Camera turn in radians: right and up.
     pub(crate) look: (f32, f32),
 }

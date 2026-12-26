@@ -28,6 +28,9 @@ from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import brand  # noqa: E402
+import cars  # noqa: E402
+import landmarks  # noqa: E402
 import sculpt as sculpt_kit  # noqa: E402
 import trees as tree_kit  # noqa: E402
 import world_models  # noqa: E402
@@ -1305,7 +1308,6 @@ def paint_player():
     k.weather(70)
     k.soot(15.2, 18.9, 1.9)
     grey = (0.24, 0.255, 0.275)
-    k.star(4.6, 12.0, 0.42, grey)
     k.star(0.12, 11.6, 0.27, grey, side=True)
     for x, s in ((2.6, 12.55), (3.9, 12.75), (5.2, 13.0)):
         k.text("NO STEP", x, s, 0.055, grey, both=True)
@@ -1456,8 +1458,24 @@ def build_player():
         s = q[2] + 0.42 * (q[3] - q[2])
         out = Vector((side * math.sin(lean), 0, -math.cos(lean)))
         base = Vector(pt(side * q[0], s, q[1])) + out * (0.021 * (q[3] - q[2]) + 0.004)
-        b.lettering("AD", base + up * 0.18, Vector((0, side, 0)), up, 0.46, paint)
-        b.lettering("001", base - up * 0.26, Vector((0, side, 0)), up, 0.30, paint)
+        b.lettering("AD 001", base - up * 0.62, Vector((0, side, 0)), up, 0.24, paint)
+    # The emblem of CiaNet: a flag on both faces of the fins, the name on the
+    # nose and on the wings.
+    inks = brand.inks(sys.modules[__name__])
+    fins = brand.surface_of([p for p in b.parts if p.name.startswith(("tail", "rudder"))])
+    for side in (1, -1):
+        lean = math.atan2(2.25, 1.13)
+        up = Vector((side * math.cos(lean), 0, math.sin(lean)))
+        q = interpolate(TAIL, 2.28)
+        middle = Vector(pt(side * q[0], q[2] + 0.37 * (q[3] - q[2]), q[1]))
+        for way in (side, -side):
+            brand.banner(b, inks, brand.onto(fins, middle, (0, way, 0), up, 0.5), 0.47)
+    body = brand.surface_of([p for p in b.parts if p.name.startswith("body")])
+    for side in (1, -1):
+        brand.title(b, inks, brand.onto(body, pt(side * 0.6, 4.72, -0.26), (0, side, 0), (0, 0, 1), 2.0), 0.32, lift=0.007, step=0.06)
+    wings = brand.surface_of([p for p in b.parts if p.name.startswith("wing")])
+    for side in (1, -1):
+        brand.title(b, inks, brand.onto(wings, pt(side * 3.95, 11.15, 0.1), (1, 0, 0), (0, 1, 0), 2.0), 0.62, lift=0.009, step=0.1)
     b.box("blade", pt(0, 8.4, 0.92), (0.025, 0.34, 0.2), skin, (0.35, 0, 0), 0.008)
     b.box("blade", pt(0, 7.6, -0.92), (0.025, 0.3, 0.18), skin, (-0.35, 0, 0), 0.008)
     return b
@@ -1611,6 +1629,7 @@ RUNWAY = (3000.0, 60.0)
 PLACES = {
     "hangar": [(440 if k % 2 else 436, y + 30, 0.0) for k, y in enumerate((-330, -190, -50, 90, 230, 370))],
     "tower": [(300, 520, 0.0)],
+    "terminal": [(330, 680, 0.0)],
     "tank": [(330 + 26 * (k % 2), -520 - 26 * (k // 2), 0.0) for k in range(4)],
     "truck": [(268, -300, 0.2), (272, -120, 1.4), (236, 60, 0.0), (285, 260, 2.0), (300, 455, 0.6), (318, -500, 1.6), (286, -308, 0.1)],
 }
@@ -1803,6 +1822,11 @@ def build_airbase():
     for y in (-1410, -480, 480, 1410):
         slab(width / 2 + 7, 183, y - 13, y + 13, 0.032, asphalt)
     slab(204, 470, -420, 420, 0.04, concrete)
+    # Apron and car park of the terminal, and the road between them.
+    slab(204, 303, 420, 800, 0.04, concrete)
+    slab(357, 410, 560, 800, 0.04, asphalt)
+    slab(303, 357, 772, 800, 0.04, concrete)
+    slab(410, 418, 420, 800, 0.05, concrete)
 
     # Markings after the ICAO layout for a 60 m runway.
     marks = []
@@ -1823,6 +1847,12 @@ def build_airbase():
                 for k in range(bars):
                     x = side * (10.5 + 3.6 * k)
                     rect(x - 0.9, x + 0.9, d, d + 22.5)
+    # Parking bays beside the terminal.
+    marks += [(388, 393.5, y - 0.07, y + 0.07) for y in np.arange(590, 771, 2.8)]
+    marks += [(393.4, 393.55, 590, 770), (366.9, 367.05, 565, 795)]
+    # Stands for airliners at the air bridges.
+    for y in (630, 680, 730):
+        marks += [(232, 276, y - 6.62, y - 6.38), (232, 233, y - 9, y - 4)]
     paint(marks, 0.055, white)
     for end, number in ((-1, "36"), (1, "18")):
         b.lettering(number, (0, end * (length / 2 - 62), 0.056), (-end, 0, 0), (0, -end, 0), 26, white)
@@ -2132,6 +2162,9 @@ def reduced(b, ob, level, ratio, small):
     me = ob.data
     group = ob.name.split("__")[0]
     size = max(ob.dimensions)
+    if "__logo_" in ob.name:
+        # Fewer triangles would tear the lettering; far away nobody can read it.
+        ratio, size = 1.0, 0.0 if level == 2 else size
     if size < small or (level == 2 and group.startswith("gear")):
         return None
     out = ob.copy()
@@ -2190,10 +2223,10 @@ def export(b, uv, lods):
             if uv and ob.name.endswith("__skin"):
                 project_uvs(ob)
             elif "__tile_" in ob.name:
-                tile_uvs(ob, 0.22 if "cloth" in ob.name else 12.0)
+                tile_uvs(ob, 0.22 if "cloth" in ob.name else 0.45 if "flake" in ob.name else 12.0)
             petal_uvs(ob)
         if b.name != "airbase":
-            occlusion(b, reach={"cockpit": 0.35, "hangar": 9, "tower": 6, "tank": 5, "space_station": 6, "milad_tower": 14, "azadi_tower": 12}.get(b.name, 2.5))
+            occlusion(b, reach={"cockpit": 0.35, "hangar": 9, "tower": 6, "tank": 5, "space_station": 6, "milad_tower": 14, "azadi_tower": 12, "terminal": 9, "persepolis": 7, "mosque": 7, "bushehr_harbour": 6}.get(b.name, 2.5))
     for ob in b.parts:
         frame = b.groups.get(ob.name.split("__")[0])
         if frame:
@@ -2230,6 +2263,8 @@ MODELS = {
     "truck": (build_truck, False, ((0.25, 0.3), (0.05, 0.8))),
     **{f"tree_{kind}": (tree(kind), False, ()) for kind in tree_kit.SPECIES},
     **world_models.models(sys.modules[__name__]),
+    **cars.models(sys.modules[__name__]),
+    **landmarks.models(sys.modules[__name__]),
 }
 
 

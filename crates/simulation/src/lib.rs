@@ -11,10 +11,12 @@ pub mod terrain;
 
 pub mod space;
 
+mod car;
 mod craft;
 mod jet;
 mod world;
 
+pub use car::{Car, CarKind, CarPose, CarSpec, DriveInput, TERMINAL, airfield_building};
 pub use craft::Craft;
 pub use jet::{Jet, JetStatus, Loadout, MAX_SINK_RATE, STRUCTURE, Team};
 pub use world::{Bullet, Event, Flare, HitKind, PlayerInput, RadarWarning, Stage, World, warning};

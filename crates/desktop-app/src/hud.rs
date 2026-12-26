@@ -10,6 +10,7 @@ use simulation::iran::{LANDMARKS, nearest_airport};
 use simulation::{Craft, RadarWarning, STRUCTURE, Stage, space, warning};
 use ui::HudTelemetry;
 
+use crate::drive;
 use crate::game::{Session, View, attitude, specific_force};
 use crate::globe;
 use crate::mission::craft_name;
@@ -295,7 +296,10 @@ fn symbols(canvas: &mut Canvas, session: &Session, eye: &Eye, size: Vec2, s: f32
 
 /// Marks the nearest airport, and in peaceful flights the sights.
 fn guides(canvas: &mut Canvas, session: &Session, eye: &Eye, size: Vec2, s: f32) {
-    let own = session.world.player().state().position;
+    let world = &session.world;
+    let own = world
+        .driving()
+        .map_or(world.player().state().position, |car| car.pose.position);
     let mut mark = |position: DVec3, name: &str, color: Color| {
         let offset = (world_to_render(position) - eye.position).as_vec3();
         let at = project(eye, size, offset);
@@ -328,7 +332,11 @@ fn guides(canvas: &mut Canvas, session: &Session, eye: &Eye, size: Vec2, s: f32)
             mark(position, &friend.name, FRIEND);
         }
     }
-    if !session.world.is_peaceful() {
+    if world.driving().is_some() {
+        let jet = world.player().state().position - DVec3::Z * 4.0;
+        mark(jet, "هواپیمای شما", BLUE);
+    }
+    if !world.is_peaceful() {
         return;
     }
     let gold: Color = [1.0, 0.82, 0.45, 0.9];
@@ -438,6 +446,15 @@ fn stores(session: &Session) -> (&'static str, u32) {
 /// Status line and hint for the current part of the mission.
 fn hint(session: &Session) -> Option<(&'static str, Color)> {
     let player = session.world.player();
+    if let Some(car) = session.world.driving() {
+        return if car.is_stopped() && session.time() % 9.0 < 4.5 {
+            Some(("برای بازگشت به هواپیما دکمهٔ پیاده شدن [F]", GREEN))
+        } else if car.is_stopped() {
+            Some(("گاز [W] • ترمز و عقب [S] • فرمان [A] [D] • چراغ [L]", GREEN))
+        } else {
+            None
+        };
+    }
     let bits = session.world.warnings();
     let blink = session.time() % 0.5 < 0.32;
     if matches!(session.world.radar_warning(), RadarWarning::Missile { .. }) {
@@ -468,7 +485,10 @@ fn hint(session: &Session) -> Option<(&'static str, Color)> {
             Craft::Airliner => 82.0,
             Craft::Spacecraft => 92.0,
         };
-        return if player.controls.throttle < 0.7 && speed < 70.0 {
+        let walk = session.world.can_change_vehicle() && session.time() % 9.0 > 5.0;
+        return if walk {
+            Some(("برای پیاده شدن و سوار شدن به خودرو [F]", GREEN))
+        } else if player.controls.throttle < 0.7 && speed < 70.0 {
             // Someone who has just landed does not want to leave at once.
             Some(("برای برخاستن گاز کامل بدهید [Shift]", GREEN))
         } else if speed > rotate {
@@ -520,6 +540,14 @@ pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
     let world = &session.world;
     let player = world.player();
     if !player.is_alive() {
+        messages(canvas, session, size, s);
+        return;
+    }
+    if let Some((car, _, _)) = session.driven() {
+        let heading = car.heading().to_degrees().rem_euclid(360.0) as f32;
+        compass(canvas, heading, vec2(size.x * 0.5, 62.0 * s), s);
+        guides(canvas, session, &eye, size, s);
+        drive::instruments(canvas, car, size, session.touch.is_some(), s);
         messages(canvas, session, size, s);
         return;
     }
@@ -644,7 +672,7 @@ fn status(canvas: &mut Canvas, session: &Session, size: Vec2, s: f32) {
         .map_or(size - Vec2::splat(36.0 * s), |margins| {
             vec2(size.x - margins.right * size.y - 36.0 * s, 316.0 * s)
         });
-    let armed = player.craft == Craft::Fighter && !session.world.is_peaceful();
+    let armed = session.world.is_armed();
     let rows = if armed { 6.0 } else { 4.0 };
     let low = high - vec2(294.0, 40.0 + 23.0 * rows) * s;
     canvas.bar(low, high, [0.0, 0.05, 0.03, 0.5]);
@@ -719,8 +747,13 @@ fn messages(canvas: &mut Canvas, session: &Session, size: Vec2, s: f32) {
     let margins = session.touch.unwrap_or_default();
     let top = vec2(margins.left * size.y + 36.0 * s, 34.0 * s);
     if world.is_peaceful() {
-        let own = world.player().state().position;
-        let title = craft_name(world.player().craft);
+        let own = world
+            .driving()
+            .map_or(world.player().state().position, |car| car.pose.position);
+        let title = world.driving().map_or_else(
+            || craft_name(world.player().craft),
+            |car| drive::name(car.kind),
+        );
         canvas.text(top, 17.0 * s, Align::Left, WHITE, title);
         let place = if own.z < -60_000.0 {
             let range = space::STATION.distance(own) / 1_000.0;

@@ -58,13 +58,13 @@ fn phase(c: f32, k: f32) -> f32 { return (1.0 - k * k) / (12.566 * pow(1.0 + k *
     var reach = 0.0;
     var t = t0;
     let jitter = dither(i.clip.xy);
-    var ds = max((t1 - t0) / 110.0, 34.0);
+    var ds = max((t1 - t0) / 84.0, 40.0);
     t += ds * jitter;
-    for (var n = 0; n < 120; n++) {
+    for (var n = 0; n < 96; n++) {
         if (t > t1 || clear < 0.015) { break; }
         let q = g.camera.xyz + dir * t;
         // Small steps near the camera, longer ones far away.
-        let step_ = max(ds * 0.55, 26.0 + t * 0.010);
+        let step_ = max(ds * 0.60, 31.0 + t * 0.0115);
         if (weather(q.xz) <= 0.0) {
             // Clear air: nothing to find before the next cloud.
             t += step_ * 2.5;
@@ -73,11 +73,14 @@ fn phase(c: f32, k: f32) -> f32 { return (1.0 - k * k) / (12.566 * pow(1.0 + k *
         let d = density(q, false);
         if (d > 0.0) {
             var depth = 0.0;
-            var l = 55.0;
-            for (var k = 0; k < 5; k++) {
-                depth += density(q + g.sun.xyz * l, k > 2) * l * 0.85;
-                l *= 1.85;
+            var l = 62.0;
+            // Deep inside a cloud the light hardly changes any more.
+            let looks = select(4, 2, clear < 0.15);
+            for (var k = 0; k < looks; k++) {
+                depth += density(q + g.sun.xyz * l, k > 0) * l * 0.95;
+                l *= 2.1;
             }
+            if (looks == 2) { depth *= 1.7; }
             let sigma = d * 0.034;
             let tau = depth * 0.034;
             // Beer's law plus an approximation of multiple scattering.

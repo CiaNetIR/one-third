@@ -31,13 +31,14 @@ fn a_mission_starts_with_a_squadron_ahead() {
 }
 
 #[test]
-fn missiles_need_a_lock_and_then_destroy_a_bandit() {
+fn missiles_fly_straight_without_a_lock_and_destroy_a_bandit_with_one() {
     let mut world = World::new(4, 0.0);
     let mut input = cruise();
     input.fire_missile = true;
     world.step(&input, FIXED_TIMESTEP);
-    assert!(world.missiles().is_empty(), "no launch without a lock");
-    assert_eq!(world.player().infrared, 4);
+    assert_eq!(world.missiles().len(), 1, "a missile needs no lock");
+    assert_eq!(world.missiles()[0].1.target, None);
+    assert_eq!(world.player().infrared, 3);
 
     input.fire_missile = false;
     input.switch_weapon = true;
@@ -47,6 +48,7 @@ fn missiles_need_a_lock_and_then_destroy_a_bandit() {
         world.step(&input, FIXED_TIMESTEP);
     }
     assert_eq!(world.player().lock.state(), LockState::Locked);
+    world.drain_events();
     let mut kills = 0;
     let mut launches = 0;
     for step in 0..6_000 {

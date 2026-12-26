@@ -19,7 +19,7 @@ struct VOut {
     let tall = i.size.x;
     let pick = fract(look * 17.31);
     let paint = array<vec3f, 7>(vec3f(0.50, 0.42, 0.32), vec3f(0.42, 0.35, 0.27), vec3f(0.60, 0.57, 0.51), vec3f(0.35, 0.33, 0.30),
-        vec3f(0.44, 0.31, 0.22), vec3f(0.55, 0.48, 0.38), vec3f(0.47, 0.45, 0.42))[u32(look * 6.99)] * vec3f(1.06, 0.96, 0.82) * (0.78 + 0.35 * pick);
+        vec3f(0.44, 0.31, 0.22), vec3f(0.55, 0.48, 0.38), vec3f(0.47, 0.45, 0.42))[u32(look * 6.99)] * vec3f(1.16, 0.96, 0.74) * (0.72 + 0.42 * pick);
     let d = length(i.rel);
     let pixel = d * 1.15 * g.size.w / max(abs(dot(normalize(i.rel), i.normal)), 0.12);
     var s: Surface;
@@ -30,7 +30,7 @@ struct VOut {
     if (i.wall.z > 3.5) {
         // Flat roofs with a parapet, stains, and tanks and coolers near by.
         let n = textureSampleLevel(noise_map, tiled, i.wall.xy / 21.0 + look * 7.0, 1.0);
-        s.albedo = mix(vec3f(0.24, 0.225, 0.20), vec3f(0.40, 0.375, 0.33), pick) * (0.70 + 0.6 * n.g);
+        s.albedo = mix(vec3f(0.25, 0.215, 0.17), vec3f(0.44, 0.38, 0.30), pick) * (0.70 + 0.6 * n.g);
         let q = i.wall.xy / 5.5 + look * 31.0;
         let box = max(abs(fract(q.x) - 0.5), abs(fract(q.y) - 0.5));
         let unit = step(0.80, hash21(floor(q))) * (1.0 - smoothstep(0.16, 0.20, box)) * exp(-pixel * 0.9);

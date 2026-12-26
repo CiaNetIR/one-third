@@ -74,7 +74,20 @@ pub(crate) struct Effects {
     bursts: Vec<Burst>,
     /// Last emission point of each trail.
     trails: HashMap<u64, DVec3>,
+    debris: Vec<Debris>,
     rng: Rng,
+}
+
+/// A burning piece that falls after an explosion.
+#[derive(Debug, Clone, Copy)]
+struct Debris {
+    position: DVec3,
+    velocity: Vec3,
+    age: f32,
+    life: f32,
+    /// Way since the last puff.
+    due: f32,
+    size: f32,
 }
 
 /// What a trail leaves behind.
@@ -85,6 +98,8 @@ pub(crate) enum Trail {
     Burning,
     Damage,
     Vortex(u8),
+    /// Hot haze behind an afterburner.
+    Exhaust,
 }
 
 impl Effects {
@@ -93,6 +108,7 @@ impl Effects {
             particles: Vec::new(),
             bursts: Vec::new(),
             trails: HashMap::new(),
+            debris: Vec::new(),
             rng: Rng::new(77),
         }
     }
@@ -126,6 +142,60 @@ impl Effects {
             burst.age += dt;
         }
         self.bursts.retain(|b| b.age < b.life);
+        self.step_debris(dt);
+    }
+
+    fn step_debris(&mut self, dt: f32) {
+        let mut debris = std::mem::take(&mut self.debris);
+        for piece in &mut debris {
+            piece.age += dt;
+            piece.velocity *= (-0.35 * dt).exp();
+            piece.velocity.y -= 9.8 * dt;
+            let way = piece.velocity * dt;
+            let length = way.length();
+            let gap = 0.7 * piece.size;
+            let mut along = gap - piece.due;
+            while along <= length && length > 0.0 {
+                let left = 1.0 - piece.age / piece.life;
+                let jitter = self.scatter();
+                self.add(Particle {
+                    position: piece.position + (way * (along / length)).as_dvec3(),
+                    velocity: piece.velocity * 0.06 + jitter * 1.2,
+                    life: 1.0 + 2.2 * left.max(0.0),
+                    size: (0.45 * piece.size, 2.7 * piece.size),
+                    color: Vec3::splat(0.06),
+                    alpha: 0.72,
+                    heat: 1.25 * left.max(0.0).powi(2),
+                    lift: 1.0,
+                    ..Particle::default()
+                });
+                along += gap;
+            }
+            piece.due = length - (along - gap);
+            piece.position += way.as_dvec3();
+        }
+        debris.retain(|piece| piece.age < piece.life);
+        self.debris = debris;
+    }
+
+    /// Glowing specks that an afterburner throws out.
+    pub(crate) fn embers(&mut self, position: DVec3, back: Vec3, drift: Vec3) {
+        let out = self.scatter();
+        let speed = self.rng.range(30.0, 90.0) as f32;
+        let life = self.rng.range(0.08, 0.26) as f32;
+        self.add(Particle {
+            position,
+            velocity: drift + back * speed + out * 5.0,
+            life,
+            size: (0.03, 0.01),
+            color: vec3(1.0, 0.50, 0.14) * 9.0,
+            kind: STREAK,
+            drag: 0.8,
+            // Streaks follow the motion through the air, not over the ground.
+            axis: back,
+            stretch: 0.006,
+            ..Particle::default()
+        });
     }
 
     /// Extends a trail to a new point.
@@ -143,6 +213,7 @@ impl Effects {
             Trail::Burning => 3.4,
             Trail::Damage => 4.5,
             Trail::Vortex(_) => 2.6,
+            Trail::Exhaust => 5.0,
         };
         let last = *self.trails.entry(id).or_insert(position);
         let offset = position - last;
@@ -171,37 +242,41 @@ impl Effects {
         let jitter = self.scatter();
         let particle = match kind {
             Trail::Missile => Particle {
-                life: 6.5,
-                size: (0.55, 5.4),
-                color: Vec3::splat(0.86),
-                alpha: 0.62,
-                velocity: velocity * 0.02 + jitter * 1.1,
+                life: 7.5,
+                size: (0.60, 6.2),
+                color: Vec3::splat(0.88),
+                alpha: 0.80,
+                // The motor still lights the youngest smoke.
+                heat: 0.55,
+                velocity: velocity * 0.02 + jitter * 1.3,
                 ..Particle::default()
             },
             Trail::Flare => Particle {
-                life: 3.4,
-                size: (0.4, 3.0),
-                color: Vec3::splat(0.88),
-                alpha: 0.5,
+                life: 4.6,
+                size: (0.45, 4.2),
+                color: Vec3::splat(0.92),
+                alpha: 0.78,
+                heat: 0.80,
                 velocity: velocity * 0.1 + jitter,
                 lift: 0.4,
                 ..Particle::default()
             },
             Trail::Burning => Particle {
                 life: 5.0,
-                size: (1.6, 9.0),
-                color: Vec3::splat(0.045),
-                alpha: 0.85,
-                heat: 1.25,
+                size: (1.5, 10.5),
+                color: Vec3::splat(0.035),
+                alpha: 0.92,
+                heat: 1.75,
                 velocity: velocity * 0.12 + jitter * 3.0,
                 lift: 1.2,
                 ..Particle::default()
             },
             Trail::Damage => Particle {
-                life: 3.2,
-                size: (0.6, 5.0),
-                color: Vec3::splat(0.12),
-                alpha: 0.4 * power,
+                life: 4.4,
+                size: (0.6, 6.4),
+                color: Vec3::splat(0.075),
+                alpha: (0.55 * power).min(0.85),
+                heat: (power - 0.9).clamp(0.0, 0.9),
                 velocity: velocity * 0.06 + jitter,
                 ..Particle::default()
             },
@@ -213,6 +288,15 @@ impl Effects {
                 alpha: 0.42 * power,
                 stretch: 1.7,
                 axis,
+                ..Particle::default()
+            },
+            Trail::Exhaust => Particle {
+                life: 0.9 + 0.5 * power,
+                size: (0.7, 3.4),
+                color: Vec3::splat(0.30),
+                alpha: 0.085 * power,
+                velocity: velocity * 0.25 + jitter * 1.6,
+                lift: 0.6,
                 ..Particle::default()
             },
         };
@@ -234,70 +318,91 @@ impl Effects {
         });
     }
 
-    /// Fireball with sparks and lingering smoke.
+    /// Fireball with sparks, burning debris and lingering smoke.
     pub(crate) fn explosion(&mut self, position: DVec3, drift: Vec3, size: f32) {
         self.flash(
             position,
-            90.0 * size,
-            vec3(1.0, 0.55, 0.22) * 900.0 * size,
-            0.5,
+            95.0 * size,
+            vec3(1.0, 0.55, 0.22) * 950.0 * size,
+            0.6,
         );
-        self.add(Particle {
-            position,
-            velocity: drift,
-            life: 0.16,
-            size: (9.0 * size, 15.0 * size),
-            color: vec3(1.0, 0.75, 0.45) * 26.0,
-            kind: GLOW,
-            ..Particle::default()
-        });
-        for _ in 0..(26.0 * size) as usize {
-            let out = self.scatter();
-            let life = self.rng.range(1.0, 2.1) as f32;
+        for (life, wide, light) in [(0.10, 9.0, 34.0), (0.26, 17.0, 9.0)] {
             self.add(Particle {
-                position: position + (out * 1.6 * size).as_dvec3(),
-                velocity: drift * 0.5 + out * 17.0 * size,
+                position,
+                velocity: drift,
                 life,
-                size: (1.7 * size, 6.6 * size),
-                color: Vec3::splat(0.05),
-                alpha: 0.95,
-                heat: 1.9,
-                drag: 2.4,
-                lift: 2.5,
+                size: (wide * 0.6 * size, wide * size),
+                color: vec3(1.0, 0.76, 0.46) * light,
+                kind: GLOW,
                 ..Particle::default()
             });
         }
-        for _ in 0..(16.0 * size) as usize {
+        // The ball of fire: a dense heart, then faster tongues around it.
+        for i in 0..(34.0 * size) as usize {
             let out = self.scatter();
-            let life = self.rng.range(4.0, 8.0) as f32;
+            let life = self.rng.range(0.9, 2.3) as f32;
+            let tongue = if i % 3 == 0 { 1.7 } else { 1.0 };
             self.add(Particle {
-                position: position + (out * 2.0 * size).as_dvec3(),
-                velocity: drift * 0.35 + out * 10.0 * size,
+                position: position + (out * 1.5 * size).as_dvec3(),
+                velocity: drift * 0.5 + out * 15.0 * size * tongue,
+                life: life / tongue.sqrt(),
+                size: (1.5 * size, 6.4 * size / tongue.sqrt()),
+                color: Vec3::splat(0.035),
+                alpha: 0.97,
+                heat: 1.75,
+                drag: 2.6,
+                lift: 4.2,
+                ..Particle::default()
+            });
+        }
+        // Black smoke that still glows inside, then grey smoke that rises.
+        for i in 0..(24.0 * size) as usize {
+            let out = self.scatter();
+            let life = self.rng.range(4.2, 8.8) as f32;
+            let old = i % 2 == 0;
+            self.add(Particle {
+                position: position + (out * 1.9 * size).as_dvec3(),
+                velocity: drift * 0.35 + out * if old { 7.0 } else { 11.0 } * size,
                 life,
-                size: (2.4 * size, 12.0 * size),
-                color: Vec3::splat(0.075),
-                alpha: 0.72,
-                heat: 0.75,
+                size: (2.2 * size, if old { 14.0 } else { 10.0 } * size),
+                color: Vec3::splat(if old { 0.13 } else { 0.045 }),
+                alpha: if old { 0.60 } else { 0.86 },
+                heat: if old { 0.0 } else { 1.0 },
                 drag: 1.5,
-                lift: 1.0,
+                lift: 1.7,
                 ..Particle::default()
             });
         }
-        for _ in 0..(46.0 * size) as usize {
+        for _ in 0..(60.0 * size) as usize {
             let out = self.scatter();
-            let life = self.rng.range(0.4, 1.5) as f32;
+            let life = self.rng.range(0.4, 1.9) as f32;
             self.add(Particle {
                 position,
                 velocity: drift + out * 85.0,
                 life,
-                size: (0.10, 0.03),
-                color: vec3(1.0, 0.55, 0.18) * 22.0,
+                size: (0.11, 0.03),
+                color: vec3(1.0, 0.52, 0.16) * 24.0,
                 kind: STREAK,
-                drag: 1.2,
+                drag: 1.1,
                 lift: -9.8,
                 stretch: 0.022,
                 ..Particle::default()
             });
+        }
+        // Pieces that arc away and draw trails of fire and smoke.
+        for _ in 0..(5.0 * size) as usize + 2 {
+            if self.debris.len() < 60 {
+                let out = self.scatter();
+                let life = self.rng.range(0.9, 2.2) as f32;
+                self.debris.push(Debris {
+                    position,
+                    velocity: drift * 0.8 + out * 46.0 * size.sqrt() + Vec3::Y * 9.0,
+                    age: 0.0,
+                    life,
+                    due: 0.0,
+                    size: size.min(1.6),
+                });
+            }
         }
     }
 
@@ -414,7 +519,11 @@ impl Effects {
                 let size = p.size.0 + (p.size.1 - p.size.0) * grown;
                 let fade = (p.age * 14.0).min(1.0) * (1.0 - u).powf(0.8);
                 let axis = if p.kind == STREAK {
-                    p.velocity * p.stretch
+                    if p.axis == Vec3::ZERO {
+                        p.velocity * p.stretch
+                    } else {
+                        p.axis * p.stretch * 40.0
+                    }
                 } else {
                     p.axis * p.stretch
                 };

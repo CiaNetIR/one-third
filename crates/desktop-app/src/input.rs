@@ -6,6 +6,8 @@ use gilrs::{Axis, Button, Gilrs};
 use winit::event::{ElementState, MouseButton};
 use winit::keyboard::KeyCode;
 
+use simulation::DriveInput;
+
 use crate::commands::{Controls, Menu};
 
 /// State of all devices.
@@ -24,6 +26,8 @@ pub(crate) struct Input {
     throttle: f64,
     /// Whether mouse movement flies the aircraft.
     pub(crate) mouse_flight: bool,
+    /// Whether the player drives a car; the mouse then turns the camera.
+    pub(crate) driving: bool,
 }
 
 impl Input {
@@ -51,6 +55,7 @@ impl Input {
             keys: [0.0; 3],
             throttle: 0.0,
             mouse_flight: true,
+            driving: false,
         }
     }
 
@@ -74,7 +79,10 @@ impl Input {
     }
 
     pub(crate) fn moved(&mut self, dx: f64, dy: f64) {
-        if self.held.contains(&KeyCode::KeyC) || self.buttons.contains(&MouseButton::Middle) {
+        if self.held.contains(&KeyCode::KeyC)
+            || self.buttons.contains(&MouseButton::Middle)
+            || self.driving
+        {
             self.look.0 += dx as f32 * 0.004;
             self.look.1 += dy as f32 * 0.004;
         } else if self.mouse_flight {
@@ -169,8 +177,8 @@ impl Input {
     pub(crate) fn controls(&mut self, dt: f64) -> Controls {
         use KeyCode::{
             ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ControlLeft, ControlRight, KeyA, KeyB, KeyD,
-            KeyE, KeyF, KeyG, KeyH, KeyM, KeyQ, KeyS, KeyT, KeyV, KeyW, KeyX, KeyZ, ShiftLeft,
-            ShiftRight, Space, Tab,
+            KeyE, KeyF, KeyG, KeyH, KeyL, KeyM, KeyQ, KeyS, KeyT, KeyV, KeyW, KeyX, KeyZ,
+            ShiftLeft, ShiftRight, Space, Tab,
         };
         let held = |codes: &[KeyCode]| codes.iter().any(|code| self.held.contains(code));
         let axis = |plus: &[KeyCode], minus: &[KeyCode]| {
@@ -202,7 +210,17 @@ impl Input {
             target: self.hit(KeyT),
             weapon: self.hit(Tab),
             gear: self.hit(KeyG),
-            flaps: self.hit(KeyF),
+            flaps: false,
+            // Flaps in the air, and a car on the ground.
+            enter: self.hit(KeyF),
+            drive: DriveInput {
+                steer: self.keys[1],
+                throttle: f64::from(u8::from(held(&[KeyW, ArrowUp]))),
+                brake: f64::from(u8::from(held(&[KeyS, ArrowDown]))),
+                handbrake: held(&[Space, KeyB]),
+                lights: self.hit(KeyL),
+                next: self.hit(Tab),
+            },
             camera: self.hit(KeyV),
             look: self.look,
             throttle: 0.0,
@@ -231,7 +249,18 @@ impl Input {
                     .button_data(button)
                     .map_or(0.0, |data| f64::from(data.value()))
             };
-            lever += trigger(Button::RightTrigger2) - trigger(Button::LeftTrigger2);
+            let (gas, brake) = (
+                trigger(Button::RightTrigger2),
+                trigger(Button::LeftTrigger2),
+            );
+            lever += gas - brake;
+            c.drive.throttle = c.drive.throttle.max(gas);
+            c.drive.brake = c.drive.brake.max(brake);
+            c.drive.steer = (c.drive.steer + axis(Axis::LeftStickX)).clamp(-1.0, 1.0);
+            c.drive.handbrake |= down(Button::South);
+            c.drive.lights |= hit(Button::West);
+            c.drive.next |= hit(Button::North);
+            c.enter |= hit(Button::DPadRight);
             c.gun |= down(Button::South);
             c.missile |= hit(Button::East);
             c.weapon |= hit(Button::North);
@@ -243,7 +272,9 @@ impl Input {
             c.brakes |= down(Button::DPadDown);
             c.airbrake |= down(Button::DPadDown);
         }
-        self.throttle = (self.throttle + lever * 0.75 * dt).clamp(0.0, 1.0);
+        if !self.driving {
+            self.throttle = (self.throttle + lever * 0.75 * dt).clamp(0.0, 1.0);
+        }
         c.throttle = self.throttle;
         for axis in [&mut c.pitch, &mut c.roll, &mut c.yaw] {
             *axis = axis.clamp(-1.0, 1.0);
@@ -269,6 +300,20 @@ mod tests {
         input.key(KeyCode::KeyG, ElementState::Pressed);
         let second = input.controls(0.1);
         assert!(second.pitch > first.pitch && !second.gear);
+    }
+
+    #[test]
+    fn the_same_keys_drive_a_car() {
+        let mut input = Input::without_pad();
+        input.driving = true;
+        for code in [KeyCode::KeyW, KeyCode::KeyD, KeyCode::KeyF, KeyCode::KeyL] {
+            input.key(code, ElementState::Pressed);
+        }
+        input.moved(50.0, 0.0);
+        let c = input.controls(0.2);
+        assert!(c.drive.throttle > 0.99 && c.drive.steer > 0.5 && c.drive.brake == 0.0);
+        assert!(c.enter && c.drive.lights && c.look.0 > 0.0);
+        assert_eq!(c.throttle, 0.0, "the lever of the aircraft stays");
     }
 
     #[test]

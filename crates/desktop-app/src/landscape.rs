@@ -431,7 +431,18 @@ fn is_clear(x: f64, z: f64) -> bool {
     let (along, across) = iran::nearest_airport(north, east).local(north, east);
     let airfield = (-2_150.0..2_050.0).contains(&along) && (-300.0..660.0).contains(&across);
     let runway_ends = along.abs() < 5_200.0 && across.abs() < 130.0;
-    if airfield || runway_ends {
+    if airfield || runway_ends || iran::terrace_gap(north, east) < 25.0 {
+        return true;
+    }
+    let (inland, along) = iran::harbour_place(north, east);
+    if (-90.0..100.0).contains(&inland) && along.abs() < 145.0 {
+        return true;
+    }
+    let mosque = |city: &iran::City| {
+        let (n, e) = iran::mosque(city);
+        (north - n).abs().max((east - e).abs()) < 38.0
+    };
+    if iran::CITIES.iter().any(mosque) {
         return true;
     }
     let block = |v: f64| (v / city::BLOCK).floor() as i64;

@@ -17,11 +17,16 @@ fn sun_shadow(rel: vec3f, n: vec3f, pixel: vec2f) -> f32 {
         let uv = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
         if (all(uv > vec2f(0.012)) && all(uv < vec2f(0.988)) && p.z < 1.0 && p.z > 0.0) {
             let spread = array<f32, 3>(1.9, 1.7, 1.4)[i] / f32(textureDimensions(shadow_map).x);
+            // Most places are fully lit or fully dark: four reads tell.
             var sum = 0.0;
-            for (var k = 0; k < 12; k++) {
-                sum += textureSampleCompareLevel(shadow_map, shadow_cmp, uv + rot * DISC[k] * spread, i, p.z - 0.00012);
+            for (var k = 0; k < 4; k++) {
+                sum += textureSampleCompareLevel(shadow_map, shadow_cmp, uv + rot * DISC[k * 3 + 1] * spread, i, p.z - 0.00012);
             }
-            return lit * sum / 12.0;
+            if (sum < 0.001 || sum > 3.999) { return lit * sum * 0.25; }
+            for (var k = 0; k < 4; k++) {
+                sum += textureSampleCompareLevel(shadow_map, shadow_cmp, uv + rot * DISC[k * 3] * spread, i, p.z - 0.00012);
+            }
+            return lit * sum / 8.0;
         }
     }
     return lit;

@@ -17,9 +17,15 @@ use crate::render::Detail;
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct Vertex {
     pub(crate) position: [f32; 3],
-    pub(crate) normal: [f32; 3],
+    /// Direction in steps of 1/32767; the last number is padding.
+    pub(crate) normal: [i16; 4],
     pub(crate) uv: [f32; 2],
     pub(crate) color: [u8; 4],
+}
+
+fn packed([x, y, z]: [f32; 3]) -> [i16; 4] {
+    let part = |v: f32| (v.clamp(-1.0, 1.0) * 32_767.0).round() as i16;
+    [part(x), part(y), part(z), 0]
 }
 
 /// Image with its mip levels.
@@ -85,7 +91,7 @@ pub(crate) struct Progress(AtomicU32);
 
 impl Progress {
     /// Steps of a complete start: the models, four maps, pipelines and uploads.
-    const STEPS: u32 = 18 + 6;
+    const STEPS: u32 = 25 + 6;
 
     /// Counts one finished step.
     pub(crate) fn step(&self) {
@@ -456,7 +462,7 @@ fn visit(
                 .enumerate()
                 .map(|(i, position)| Vertex {
                     position,
-                    normal: normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
+                    normal: packed(normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0])),
                     uv: uvs.get(i).copied().unwrap_or_default(),
                     color: colors.get(i).copied().unwrap_or([255; 4]),
                 })

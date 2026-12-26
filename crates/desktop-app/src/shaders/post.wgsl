@@ -38,15 +38,15 @@ fn texel(uv: vec2f) -> vec2f { return (floor(uv * g.size.xy + 0.25) + 0.5) * g.s
     let spread = min(reach / d * 1.0, 0.16);
     let turn = dither(i.clip.xy) * 6.2832;
     var sum = 0.0;
-    for (var k = 0; k < 14; k++) {
-        let r = sqrt((f32(k) + 0.5) / 14.0);
+    for (var k = 0; k < 9; k++) {
+        let r = sqrt((f32(k) + 0.5) / 9.0);
         let a = f32(k) * 2.399963 + turn;
         let uv = texel(i.uv + vec2f(cos(a) * g.size.y * g.size.z, sin(a)) * r * spread);
         let q = place(uv, max(depth_at(uv), 1e-9)) - p;
         let l = length(q);
         sum += max(dot(q / max(l, 1e-4), n) - 0.09, 0.0) * smoothstep(reach * 1.6, reach * 0.4, l);
     }
-    return vec4f(clamp(1.0 - sum / 14.0 * 2.2, 0.15, 1.0));
+    return vec4f(clamp(1.0 - sum / 9.0 * 2.2, 0.15, 1.0));
 }
 
 // Joins the lit scene with occlusion and clouds.
@@ -55,18 +55,36 @@ fn texel(uv: vec2f) -> vec2f { return (floor(uv * g.size.xy + 0.25) + 0.5) * g.s
     let z = textureLoad(scene_depth, vec2i(i.clip.xy), 0);
     let d = g.lens.w / max(z, 1e-9);
     let texel = 2.0 * g.size.zw;
-    var ao = 0.0; var cloud = vec4f(0.0); var total = 0.0; var ctotal = 0.0;
-    for (var x = -1; x <= 2; x++) { for (var y = -1; y <= 2; y++) {
-        let uv = i.uv + (vec2f(f32(x), f32(y)) - 0.5) * texel;
+    // Four filtered reads between texels cover 4 x 4 of them, which averages
+    // the pattern of the noise.
+    let middle = round(i.uv / texel) * texel;
+    var ao = 1.0;
+    if (z > 0.0 && d < 900.0) {
+        ao = 0.0;
+        var total = 0.0;
+        for (var k = 0; k < 4; k++) {
+            let uv = middle + vec2f(select(-1.0, 1.0, (k & 1) == 0), select(-1.0, 1.0, k < 2)) * texel;
+            let w = 1.0 / (0.02 + abs(g.lens.w / max(depth_at(uv), 1e-9) - d) / d);
+            ao += textureSampleLevel(b_map, clamped, uv, 0.0).r * w;
+            total += w;
+        }
+        ao /= total;
+    }
+    // Nine reads weigh 5 x 5 texels, which hides the grain of the clouds.
+    let q = i.uv / texel - 0.5;
+    let f = fract(q);
+    let low = floor(q) - 1.0;
+    let wide = array<vec2f, 3>(2.0 - f, vec2f(2.0), f);
+    let spot = array<vec2f, 3>(low + 1.0 / (2.0 - f), low + 2.5, low + 4.0);
+    var cloud = vec4f(0.0); var ctotal = 0.0;
+    for (var x = 0; x < 3; x++) { for (var y = 0; y < 3; y++) {
+        let uv = (vec2f(spot[x].x, spot[y].y) + 0.5) * texel;
         let zz = depth_at(uv);
-        let w = 1.0 / (0.02 + abs(g.lens.w / max(zz, 1e-9) - d) / d);
-        ao += textureSampleLevel(b_map, clamped, uv, 0.0).r * w;
-        total += w;
-        let cw = select(0.004, 1.0, (zz <= 0.0) == (z <= 0.0) || abs(zz - z) < z * 0.3);
-        cloud += textureSampleLevel(c_map, clamped, uv, 0.0) * cw;
-        ctotal += cw;
+        let w = wide[x].x * wide[y].y * select(0.004, 1.0, (zz <= 0.0) == (z <= 0.0) || abs(zz - z) < z * 0.3);
+        cloud += textureSampleLevel(c_map, clamped, uv, 0.0) * w;
+        ctotal += w;
     } }
-    ao /= total; cloud /= ctotal;
+    cloud /= ctotal;
     let color = scene.rgb * mix(1.0, ao, smoothstep(900.0, 500.0, d));
     return vec4f(color * cloud.a + cloud.rgb, scene.a);
 }
@@ -83,12 +101,16 @@ fn texel(uv: vec2f) -> vec2f { return (floor(uv * g.size.xy + 0.25) + 0.5) * g.s
     let q = g.prev_view_proj * vec4f(rel + g.moved.xyz, 1.0);
     var velocity = (uv - vec2f(q.x / q.w * 0.5 + 0.5, 0.5 - q.y / q.w * 0.5)) * g.lens.z * here.a;
     let speed = length(velocity * g.size.xy);
-    velocity *= min(1.0, 26.0 / max(speed, 1e-3));
+    // Long smears hide the scenery, so the blur has a limit.
+    let most = 0.017 * g.size.y;
+    velocity *= min(1.0, most / max(speed, 1e-3));
     let turn = dither(i.clip.xy);
     var sum = here.rgb; var total = 1.0;
-    if (speed > 0.8) {
-        for (var k = 0; k < 9; k++) {
-            let t = (f32(k) + turn) / 9.0 - 0.5;
+    if (speed > 1.2) {
+        // Short paths need few samples.
+        let count = i32(clamp(ceil(min(speed, most) * 0.6), 3.0, 8.0));
+        for (var k = 0; k < count; k++) {
+            let t = (f32(k) + turn) / f32(count) - 0.5;
             let s = textureSampleLevel(a_map, clamped, uv + velocity * t, 0.0);
             let w = mix(0.05, 1.0, s.a);
             sum += min(s.rgb, vec3f(24.0)) * w; total += w;
@@ -179,14 +201,18 @@ fn aces(c: vec3f) -> vec3f {
         + textureSampleLevel(a_map, clamped, i.uv + vec2f(0.0, e.y), 0.0).rgb + textureSampleLevel(a_map, clamped, i.uv - vec2f(0.0, e.y), 0.0).rgb) * 0.25;
     color = max(color + clamp((color - blur) * 0.42, -color * 0.30, color * 0.30), vec3f(0.0));
     let bloom = textureSampleLevel(b_map, clamped, i.uv, 0.0).rgb / 3.0;
-    color = mix(color, bloom, 0.045) + bloom * 0.008;
+    // Film halation: the glow around bright light is a little warmer.
+    color = mix(color, bloom, 0.045) + bloom * vec3f(0.013, 0.008, 0.005);
     color *= g.sun.w * (1.0 - 0.55 * dot(c, c));
     // A touch of contrast around middle grey before the curve.
     color = 0.18 * pow(max(color, vec3f(1e-5)) / 0.18, vec3f(1.07));
     var out = aces(color * 1.12);
     out = select(1.055 * pow(max(out, vec3f(1e-6)), vec3f(1.0 / 2.4)) - 0.055, out * 12.92, out <= vec3f(0.0031308));
     let luma = dot(out, vec3f(0.2126, 0.7152, 0.0722));
-    out = mix(vec3f(luma), out, 1.12);
+    out = mix(vec3f(luma), out, 1.14);
+    // Print film: cool shadows, warm highlights and a soft toe.
+    out *= mix(vec3f(0.985, 0.985, 1.045), vec3f(1.012, 1.0, 0.982), smoothstep(0.08, 0.72, luma));
+    out = mix(out, out * out * (3.0 - 2.0 * out), 0.14);
     out += (hash21(i.clip.xy + fract(g.camera.w) * 61.0) - 0.5) * 0.013;
     return vec4f(clamp(out, vec3f(0.0), vec3f(1.0)), 1.0);
 }

@@ -68,7 +68,14 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
         }
         let plain = matches!(
             options.scene.as_str(),
-            "forest" | "airbase" | "coast" | "lan"
+            "forest"
+                | "airbase"
+                | "coast"
+                | "lan"
+                | "persepolis"
+                | "harbour"
+                | "mosque"
+                | "terminal"
         );
         let mut frame = session.frame(options.size, !plain);
         if options.scene == "menu" {
@@ -103,6 +110,28 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
     session.update(&controls, FRAME, &mut Synth::new(48_000.0));
     flow.update(FRAME, &mut Synth::new(48_000.0));
     renderer.render(&picture(&session, &flow), &view, true);
+    if let Some(frames) = std::env::var("AIR_DOMINION_BENCH")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+    {
+        // Mean time of a picture, from the first command to the last pixel.
+        let mut synth = Synth::new(48_000.0);
+        let mut spent = std::time::Duration::ZERO;
+        for _ in 0..frames {
+            session.update(&controls, FRAME, &mut synth);
+            flow.update(FRAME, &mut synth);
+            let frame = picture(&session, &flow);
+            let begun = std::time::Instant::now();
+            renderer.render(&frame, &view, false);
+            let _ = renderer.device().poll(wgpu::PollType::Wait);
+            spent += begun.elapsed();
+        }
+        crate::log(&format!(
+            "{}: {:.1} ms per picture",
+            options.scene,
+            spent.as_secs_f64() * 1e3 / f64::from(frames.max(1))
+        ));
+    }
     let stats = renderer.stats;
     crate::log(&format!(
         "{}: {} draws, {:.2} M triangles, {} tiles, {} trees, {} culled",
@@ -234,6 +263,26 @@ fn hold(session: &Session, bank: f64, climb: f64, throttle: f64) -> Controls {
     }
 }
 
+/// An aircraft on the runway of Mehrabad.
+fn parked(craft: Craft, seed: u32) -> Session {
+    let world = World::free(craft, &iran::AIRPORTS[0], seed);
+    Session::with_world(world, Start::Runway)
+}
+
+/// A camera in front of the three cars beside the aircraft, or behind them.
+fn line_up(session: &mut Session, rear: bool) {
+    let cars = session.world.cars();
+    let middle = world_to_render(cars[1].pose.position);
+    let ahead = world_to_render(cars[1].pose.attitude * DVec3::X);
+    let right = world_to_render(cars[1].pose.attitude * DVec3::Y);
+    let eye = if rear {
+        middle - ahead * 7.0 + right * 5.2 + DVec3::Y * 2.0
+    } else {
+        middle + ahead * 7.0 + right * 5.4 + DVec3::Y * 1.7
+    };
+    session.fixed_eye = Some(fixed(eye, middle + DVec3::Y * 0.6, 0.72));
+}
+
 fn takeoff(session: &mut Session, height: f64) {
     fly(session, |s| {
         let player = s.world.player();
@@ -259,6 +308,52 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
             Session::new(seed, 0.4, Start::Runway)
         }
         "combat" => return Ok(combat(seed)),
+        "touch-weapons" => aloft(
+            Craft::Fighter,
+            (-71_900.0, -39_300.0),
+            520.0,
+            (20.0, 210.0),
+            seed,
+        ),
+        "burner" => aloft(
+            Craft::Fighter,
+            (-70_900.0, -40_600.0),
+            330.0,
+            (66.0, 250.0),
+            seed,
+        ),
+        "livery" | "livery-airliner" | "livery-ship" => parked(
+            match scene {
+                "livery" => Craft::Fighter,
+                "livery-airliner" => Craft::Airliner,
+                _ => Craft::Spacecraft,
+            },
+            seed,
+        ),
+        "blast" | "cars" | "cars-rear" | "drive" | "touch-car" | "terminal" => {
+            parked(Craft::Fighter, seed)
+        }
+        "persepolis" => aloft(
+            Craft::Fighter,
+            (-56_600.0, -7_500.0),
+            160.0,
+            (30.0, 150.0),
+            seed,
+        ),
+        "mosque" => aloft(
+            Craft::Fighter,
+            (-59_600.0, -14_900.0),
+            200.0,
+            (30.0, 150.0),
+            seed,
+        ),
+        "harbour" => aloft(
+            Craft::Fighter,
+            (-69_900.0, -40_400.0),
+            260.0,
+            (40.0, 150.0),
+            seed,
+        ),
         "tehran" => aloft(
             Craft::Airliner,
             (53_100.0, -30_100.0),
@@ -395,6 +490,98 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
             let port = world_to_render(simulation::space::STATION);
             let eye = ship + dvec3(-22.0, 13.0, 34.0);
             session.fixed_eye = Some(fixed(eye, port.lerp(ship, 0.55) - DVec3::Y * 14.0, 0.95));
+        }
+        "touch-weapons" => {
+            fly(&mut session, |s| {
+                (s.time() < 2.2).then(|| Controls {
+                    gun: s.time() > 1.6,
+                    missile: (1.2..1.22).contains(&s.time()),
+                    flares: s.time() > 1.5,
+                    ..hold(s, 0.10, 0.02, 0.75)
+                })
+            });
+        }
+        "burner" => {
+            fly(&mut session, |s| {
+                (s.time() < 4.0).then(|| hold(s, 0.0, 0.03, 1.0))
+            });
+            session.fixed_eye = Some(watch(
+                &session,
+                vec3(-9.5, 3.4, 23.0),
+                vec3(1.0, 0.2, 7.5),
+                0.80,
+            ));
+        }
+        "livery" | "livery-airliner" | "livery-ship" => {
+            fly(&mut session, |s| (s.time() < 1.5).then(Controls::default));
+            let (eye, aim, fov) = match scene {
+                "livery" => (vec3(-7.5, 2.6, 10.5), vec3(-0.4, 0.75, 1.5), 0.72),
+                "livery-airliner" => (vec3(-30.0, 3.0, -24.0), vec3(0.0, 1.5, 0.5), 0.66),
+                _ => (vec3(-15.0, 3.6, -11.0), vec3(0.0, 0.2, 0.8), 0.72),
+            };
+            session.fixed_eye = Some(watch(&session, eye, aim, fov));
+        }
+        "blast" => {
+            fly(&mut session, |s| (s.time() < 1.0).then(Controls::default));
+            let at = world_to_render(session.world.player().state().position);
+            let forward = world_to_render(session.world.player().state().forward());
+            let spot = at + forward * 120.0 + DVec3::Y * 7.0;
+            session.effects.explosion(spot, Vec3::ZERO, 1.6);
+            for _ in 0..42 {
+                session.effects.step(FRAME as f32);
+            }
+            session.fixed_eye = Some(fixed(at + DVec3::Y * 4.0 - forward * 6.0, spot, 0.8));
+        }
+        "terminal" => {
+            let airport = &iran::AIRPORTS[0];
+            let ((along, across), _) = simulation::TERMINAL;
+            let point = |along: f64, across: f64, up: f64| {
+                let (north, east) = airport.world(along, across);
+                dvec3(east, airport.elevation() + up, -north)
+            };
+            session.fixed_eye = Some(fixed(
+                point(along - 175.0, across - 120.0, 26.0),
+                point(along, across, 8.0),
+                0.85,
+            ));
+        }
+        "cars" | "cars-rear" => {
+            fly(&mut session, |s| (s.time() < 1.0).then(Controls::default));
+            line_up(&mut session, scene == "cars-rear");
+        }
+        "drive" | "touch-car" => {
+            fly(&mut session, |s| {
+                (s.time() < 7.0).then(|| Controls {
+                    enter: (1.0..1.0 + FRAME).contains(&s.time()),
+                    drive: simulation::DriveInput {
+                        throttle: 1.0,
+                        steer: if s.time() > 6.2 { -0.35 } else { 0.0 },
+                        next: (1.5..1.5 + 2.0 * FRAME).contains(&s.time()),
+                        ..simulation::DriveInput::default()
+                    },
+                    ..Controls::default()
+                })
+            });
+        }
+        "persepolis" => {
+            let p = iran::PERSEPOLIS;
+            let ground = terrain::height(p.north, p.east);
+            let eye = dvec3(p.east - 215.0, ground + 62.0, -p.north + 190.0);
+            let aim = dvec3(p.east, ground + 10.0, -p.north + 10.0);
+            session.fixed_eye = Some(fixed(eye, aim, 0.75));
+        }
+        "harbour" => {
+            let p = iran::HARBOUR;
+            let eye = dvec3(p.east - 165.0, 46.0, -p.north - 20.0);
+            let aim = dvec3(p.east + 20.0, 4.0, -p.north - 10.0);
+            session.fixed_eye = Some(fixed(eye, aim, 0.85));
+        }
+        "mosque" => {
+            let (north, east) = iran::mosque(&iran::CITIES[4]);
+            let ground = terrain::height(north, east);
+            let eye = dvec3(east - 42.0, ground + 34.0, -north + 88.0);
+            let aim = dvec3(east, ground + 13.0, -north - 4.0);
+            session.fixed_eye = Some(fixed(eye, aim, 0.85));
         }
         "takeoff" | "touch" => takeoff(&mut session, 12.0),
         "airbase" => {

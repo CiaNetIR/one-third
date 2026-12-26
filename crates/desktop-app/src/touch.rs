@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use aircraft_systems::Turbofan;
 use audio::{Synth, SynthInput};
 use glam::{Vec2, vec2};
+use simulation::{Craft, DriveInput};
 
 use crate::commands::{Controls, Menu};
 use crate::game::Session;
@@ -17,6 +18,7 @@ use crate::lobby::{Lobby, Outcome};
 use crate::menu::{Choice, Page, Screen, Settings};
 use crate::mission::Mission;
 use crate::overlay::{AMBER, Align, Canvas, Color, GREEN, Margins, RED, WHITE};
+use crate::pace::Pacer;
 use crate::render::{Detail, Renderer};
 use crate::splash::Splash;
 use crate::{assets, log};
@@ -63,9 +65,15 @@ enum Key {
     Flaps,
     Camera,
     Pause,
+    Enter,
+    Gas,
+    Pedal,
+    Handbrake,
+    Lights,
+    NextCar,
 }
 
-const KEYS: [(Key, &str); 12] = [
+const KEYS: [(Key, &str); 18] = [
     (Key::Gun, "مسلسل"),
     (Key::Missile, "موشک"),
     (Key::Flares, "شراره"),
@@ -78,7 +86,49 @@ const KEYS: [(Key, &str); 12] = [
     (Key::Flaps, "فلپ"),
     (Key::Camera, "دوربین"),
     (Key::Pause, "||"),
+    (Key::Enter, "پیاده\nسوار شدن"),
+    (Key::Gas, "گاز"),
+    (Key::Pedal, "ترمز"),
+    (Key::Handbrake, "ترمز\nدستی"),
+    (Key::Lights, "چراغ"),
+    (Key::NextCar, "خودروی\nبعدی"),
 ];
+
+/// What the player steers, which decides the buttons on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seat {
+    /// The fighter, with its weapons.
+    Fighter,
+    /// The airliner or the spacecraft.
+    Civil,
+    Car,
+}
+
+impl Seat {
+    fn of(session: &Session) -> Self {
+        if session.world.driving().is_some() {
+            Self::Car
+        } else if session.world.player().craft == Craft::Fighter {
+            Self::Fighter
+        } else {
+            Self::Civil
+        }
+    }
+
+    /// Whether a button belongs to this seat.
+    fn shows(self, key: Key) -> bool {
+        match key {
+            Key::Pause | Key::Camera | Key::Enter => true,
+            Key::Gun | Key::Missile | Key::Flares | Key::Target | Key::Weapon => {
+                self == Self::Fighter
+            }
+            Key::Gas | Key::Pedal | Key::Handbrake | Key::Lights | Key::NextCar => {
+                self == Self::Car
+            }
+            Key::Brake | Key::Left | Key::Right | Key::Gear | Key::Flaps => self != Self::Car,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Hold {
@@ -98,6 +148,7 @@ struct Pads {
     unit: f32,
     /// Units that the notch and the rounded corners take on the left and right.
     insets: (f32, f32),
+    seat: Seat,
     fingers: Vec<(u64, Hold)>,
     pressed: Vec<Key>,
     stick: Vec2,
@@ -115,6 +166,7 @@ impl Pads {
             size: size / unit,
             unit,
             insets: (insets.0 / unit, insets.1 / unit),
+            seat: Seat::Fighter,
             fingers: Vec::new(),
             pressed: Vec::new(),
             stick: Vec2::ZERO,
@@ -149,6 +201,12 @@ impl Pads {
             Key::Camera => (top, -225.0, 88.0, 56.0),
             Key::Flaps => (top, -355.0, 88.0, 56.0),
             Key::Gear => (top, -485.0, 88.0, 56.0),
+            Key::Enter => (low, 125.0, -565.0, 80.0),
+            Key::Gas => (high, -200.0, -215.0, 128.0),
+            Key::Pedal => (high, -470.0, -165.0, 104.0),
+            Key::Handbrake => (high, -690.0, -125.0, 66.0),
+            Key::Lights => (high, -430.0, -390.0, 62.0),
+            Key::NextCar => (high, -615.0, -330.0, 66.0),
         };
         (corner + vec2(x, y), radius)
     }
@@ -208,6 +266,7 @@ impl Pads {
         // The nearest button wins, with some room for thumbs around it.
         let nearest = KEYS
             .iter()
+            .filter(|(key, _)| self.seat.shows(*key))
             .map(|(key, _)| {
                 let (centre, radius) = self.place(*key);
                 (*key, at.distance(centre) - radius)
@@ -219,7 +278,7 @@ impl Pads {
             }
         }
         let base = self.lever();
-        if at.x > base.x - 85.0 && at.y > base.y - LEVER - 60.0 {
+        if self.seat != Seat::Car && at.x > base.x - 85.0 && at.y > base.y - LEVER - 60.0 {
             return Hold::Lever;
         }
         if let Some((key, gap)) = nearest {
@@ -276,6 +335,15 @@ impl Pads {
             gear: hit(Key::Gear),
             flaps: hit(Key::Flaps),
             camera: hit(Key::Camera),
+            enter: hit(Key::Enter),
+            drive: DriveInput {
+                steer: curve(self.stick.x),
+                throttle: f64::from(u8::from(self.holds(Key::Gas))),
+                brake: f64::from(u8::from(self.holds(Key::Pedal))),
+                handbrake: self.holds(Key::Handbrake),
+                lights: hit(Key::Lights),
+                next: hit(Key::NextCar),
+            },
             look: (self.look * 0.004).into(),
         };
         self.pressed.clear();
@@ -299,13 +367,12 @@ impl Pads {
                 .collect();
             canvas.fill(&points, color);
         };
-        let armed = !session.world.is_peaceful();
         for (key, label) in KEYS {
-            let weapon = matches!(
-                key,
-                Key::Gun | Key::Missile | Key::Flares | Key::Target | Key::Weapon
-            );
-            if weapon && !armed {
+            if !self.seat.shows(key) {
+                continue;
+            }
+            let ready = session.world.can_change_vehicle();
+            if key == Key::Enter && self.seat != Seat::Car && !session.world.player().on_ground() {
                 continue;
             }
             let (centre, radius) = self.place(key);
@@ -313,10 +380,13 @@ impl Pads {
             let active = match key {
                 Key::Gear => session.gear_down,
                 Key::Flaps => session.flaps_down,
+                Key::Enter => ready,
+                Key::Lights => session.world.driving().is_some_and(|car| car.lights),
                 _ => false,
             };
             let rim = match key {
-                Key::Gun | Key::Missile => RED,
+                Key::Gun | Key::Missile | Key::Pedal => RED,
+                Key::Gas => GREEN,
                 _ if active => GREEN,
                 _ => FAINT,
             };
@@ -328,18 +398,16 @@ impl Pads {
             );
             canvas.circle(centre, radius, 2.6 * s, [rim[0], rim[1], rim[2], 0.72]);
             let text = match key {
-                Key::Gun | Key::Missile => 27.0,
+                Key::Gun | Key::Missile | Key::Gas | Key::Pedal => 27.0,
                 Key::Left | Key::Right | Key::Pause => 36.0,
                 _ => 21.0,
             } * s;
-            let at = centre - vec2(0.0, text * 0.5);
-            canvas.text(
-                at,
-                text,
-                Align::Centre,
-                if active { GREEN } else { WHITE },
-                label,
-            );
+            let color = if active { GREEN } else { WHITE };
+            let rows = label.lines().count() as f32;
+            for (row, line) in label.lines().enumerate() {
+                let y = (row as f32 - rows * 0.5) * text * 1.35 + text * 0.175;
+                canvas.text(centre + vec2(0.0, y), text, Align::Centre, color, line);
+            }
         }
 
         let held = self.fingers.iter().find_map(|(_, hold)| match hold {
@@ -357,6 +425,9 @@ impl Pads {
             if held.is_some() { LIT } else { BACK },
         );
         canvas.circle(knob, 62.0 * s, 3.0 * s, WHITE);
+        if self.seat == Seat::Car {
+            return;
+        }
 
         let base = self.lever();
         let level = |share: f32| base - vec2(0.0, LEVER * share);
@@ -440,6 +511,7 @@ impl Flow {
         let throttle = self.pads.throttle;
         self.pads = Pads::new(size, insets);
         self.pads.throttle = throttle;
+        self.pads.seat = Seat::of(&self.session);
         self.size = vec2(size.0 as f32, size.1 as f32);
         self.session.touch = Some(self.pads.margins());
         self.lobby.set_touch(self.pads.margins());
@@ -453,6 +525,7 @@ impl Flow {
         self.session = session;
         self.session.touch = Some(self.pads.margins());
         self.pads.release();
+        self.pads.seat = Seat::of(&self.session);
         self.pads.throttle = throttle;
         self.menu = None;
     }
@@ -535,6 +608,13 @@ impl Flow {
             Controls::default()
         };
         self.session.update(&controls, dt, synth);
+        let seat = Seat::of(&self.session);
+        if seat != self.pads.seat {
+            // The fingers held buttons that are gone now.
+            self.pads.release();
+            self.pads.throttle = 0.0;
+            self.pads.seat = seat;
+        }
         self.lobby.exchange(&mut self.session, false, dt);
         if self.menu.is_none() && self.session.is_over() {
             self.open(Page::Over(self.session.result()));
@@ -568,10 +648,10 @@ pub struct TouchGame {
     failure: Option<String>,
     flow: Flow,
     synth: Arc<Mutex<Synth>>,
-    /// Smoothed frame time, and how long it has been too long.
+    /// Smoothed frame time.
     pace: f64,
-    slow: f64,
     since_report: f64,
+    pacer: Pacer,
 }
 
 impl TouchGame {
@@ -633,8 +713,8 @@ impl TouchGame {
             flow,
             synth: Arc::new(Mutex::new(Synth::new(sample_rate))),
             pace: 1.0 / 60.0,
-            slow: 0.0,
             since_report: 0.0,
+            pacer: Pacer::default(),
         })
     }
 
@@ -704,9 +784,9 @@ impl TouchGame {
         }
         {
             let mut synth = self.synth.lock().unwrap_or_else(PoisonError::into_inner);
-            self.flow.update(dt, &mut synth);
+            self.flow.update(self.pacer.even(dt), &mut synth);
         }
-        self.govern(dt);
+        self.report(dt);
         self.draw();
         Status::Running
     }
@@ -728,22 +808,11 @@ impl TouchGame {
         texture.present();
     }
 
-    /// Lowers the resolution when the phone cannot keep up.
-    fn govern(&mut self, dt: f64) {
+    /// Writes the pace to the log. The resolution is the player's choice, so
+    /// nothing here ever changes it.
+    fn report(&mut self, dt: f64) {
         let dt = dt.min(0.25);
         self.pace += (dt - self.pace) * 0.05;
-        self.slow = if self.pace > 1.0 / 40.0 {
-            self.slow + dt
-        } else {
-            0.0
-        };
-        let scale = &mut self.flow.settings.scale;
-        // The first seconds of a scene are slow while the land streams in.
-        if self.slow > 6.0 && *scale > 0.5 {
-            *scale = if *scale > 0.8 { 0.75 } else { 0.5 };
-            self.slow = 0.0;
-            log(&format!("resolution lowered to {:.0}%", *scale * 100.0));
-        }
         self.since_report += dt;
         if self.since_report > 10.0 {
             self.since_report = 0.0;
@@ -824,13 +893,19 @@ mod tests {
     fn controls_do_not_overlap_and_stay_on_the_screen() {
         for (size, insets) in [(PHONE, 177.0), (TABLET, 0.0), ((1_334, 750), 0.0)] {
             let pads = Pads::new(size, (insets, insets));
-            let mut discs: Vec<_> = KEYS.iter().map(|(key, _)| pads.place(*key)).collect();
-            discs.push((pads.stick_home(), STICK_REACH));
-            for (i, (a, ra)) in discs.iter().enumerate() {
-                assert!(a.x - ra >= 0.0 && a.x + ra <= pads.size.x, "{size:?} {i}");
-                assert!(a.y - ra >= 0.0 && a.y + ra <= pads.size.y, "{size:?} {i}");
-                for (b, rb) in &discs[i + 1..] {
-                    assert!(a.distance(*b) > ra + rb, "{size:?}: {a} and {b}");
+            for seat in [Seat::Fighter, Seat::Civil, Seat::Car] {
+                let mut discs: Vec<_> = KEYS
+                    .iter()
+                    .filter(|(key, _)| seat.shows(*key))
+                    .map(|(key, _)| pads.place(*key))
+                    .collect();
+                discs.push((pads.stick_home(), STICK_REACH));
+                for (i, (a, ra)) in discs.iter().enumerate() {
+                    assert!(a.x - ra >= 0.0 && a.x + ra <= pads.size.x, "{size:?} {i}");
+                    assert!(a.y - ra >= 0.0 && a.y + ra <= pads.size.y, "{size:?} {i}");
+                    for (b, rb) in &discs[i + 1..] {
+                        assert!(a.distance(*b) > ra + rb, "{size:?}: {a} and {b}");
+                    }
                 }
             }
         }
@@ -866,16 +941,81 @@ mod tests {
     }
 
     #[test]
-    fn peaceful_flights_need_no_weapon_buttons() {
+    fn the_fighter_always_has_its_weapon_buttons() {
+        const WEAPONS: [Key; 5] = [
+            Key::Gun,
+            Key::Missile,
+            Key::Flares,
+            Key::Target,
+            Key::Weapon,
+        ];
         let mut flow = Flow::new(PHONE, (177.0, 177.0), 7);
-        let mut inked = |mode| {
+        for (mode, armed) in [
+            (Mode::Combat, true),
+            (Mode::Open, true),
+            (Mode::Airliner, false),
+            (Mode::Space, false),
+        ] {
             flow.settings.mission.mode = mode;
             flow.start();
+            for key in WEAPONS {
+                assert_eq!(flow.pads.seat.shows(key), armed, "{mode:?} {key:?}");
+                // A hidden button must not act either.
+                let at = flow.pads.place(key).0;
+                let held = flow.pads.grasp(at) == Hold::Key(key);
+                assert_eq!(held, armed, "{mode:?} {key:?}");
+            }
             let mut canvas = Canvas::new();
             flow.pads.draw(&mut canvas, PHONE.1, &flow.session);
-            canvas.vertices().len()
+            assert!(!canvas.vertices().is_empty());
+        }
+    }
+
+    #[test]
+    fn thumbs_fire_without_a_target_in_the_open_world() {
+        let mut flow = Flow::new(PHONE, (177.0, 177.0), 7);
+        let mut synth = Synth::new(48_000.0);
+        flow.settings.mission.mode = Mode::Open;
+        flow.settings.mission.airborne = true;
+        flow.start();
+        press(&mut flow.pads, 1, Key::Gun);
+        press(&mut flow.pads, 2, Key::Missile);
+        press(&mut flow.pads, 3, Key::Flares);
+        for _ in 0..60 {
+            flow.update(1.0 / 60.0, &mut synth);
+        }
+        let world = &flow.session.world;
+        assert!(world.is_peaceful());
+        assert!(!world.bullets().is_empty() && !world.flares().is_empty());
+        assert_eq!(world.missiles().len(), 1);
+    }
+
+    #[test]
+    fn a_thumb_drives_a_car_and_returns() {
+        let mut flow = Flow::new(PHONE, (177.0, 177.0), 7);
+        let mut synth = Synth::new(48_000.0);
+        flow.settings.mission.mode = Mode::Open;
+        flow.start();
+        let mut wait = |flow: &mut Flow, seconds: f64| {
+            for _ in 0..(seconds * 60.0) as u32 {
+                flow.update(1.0 / 60.0, &mut synth);
+            }
         };
-        assert!(inked(Mode::Combat) > inked(Mode::Open));
+        wait(&mut flow, 1.0);
+        press(&mut flow.pads, 1, Key::Enter);
+        wait(&mut flow, 0.1);
+        assert_eq!(flow.pads.seat, Seat::Car);
+        press(&mut flow.pads, 2, Key::Gas);
+        wait(&mut flow, 3.0);
+        let speed = |flow: &Flow| flow.session.world.driving().map_or(0.0, |car| car.speed());
+        assert!(speed(&flow) > 8.0, "{} m/s", speed(&flow));
+        flow.pads.touch(2, Phase::Up, Vec2::ZERO);
+        press(&mut flow.pads, 3, Key::Handbrake);
+        wait(&mut flow, 6.0);
+        press(&mut flow.pads, 4, Key::Enter);
+        wait(&mut flow, 0.1);
+        assert_eq!(flow.pads.seat, Seat::Fighter);
+        assert_eq!(flow.pads.throttle, 0.0);
     }
 
     #[test]

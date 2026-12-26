@@ -12,6 +12,7 @@ use simulation::{
 };
 
 use crate::commands::Controls;
+use crate::drive;
 use crate::effects::{self, Effects, Trail};
 use crate::friends::{Friends, Kind};
 use crate::hud;
@@ -126,13 +127,15 @@ pub(crate) struct Session {
     /// Missiles and countermeasures that the player has fired.
     pub(crate) fired: (u8, u8),
     start: Start,
-    accumulator: f64,
-    effects: Effects,
-    chase: Quat,
-    look: (f32, f32),
-    shake: f32,
+    pub(crate) accumulator: f64,
+    pub(crate) effects: Effects,
+    pub(crate) chase: Quat,
+    pub(crate) look: (f32, f32),
+    pub(crate) shake: f32,
+    /// Tyre smoke that is due.
+    pub(crate) skid: f32,
     zoom: f32,
-    flyby: DVec3,
+    pub(crate) flyby: DVec3,
     last_eye: Eye,
     time: f64,
 }
@@ -144,7 +147,7 @@ pub(crate) fn look_along(direction: Vec3, up: Vec3) -> Quat {
     Quat::from_mat3(&glam::Mat3::from_cols(x, z.cross(x), z))
 }
 
-fn ground_at(position: DVec3) -> f64 {
+pub(crate) fn ground_at(position: DVec3) -> f64 {
     terrain::surface(-position.z, position.x)
 }
 
@@ -226,6 +229,7 @@ impl Session {
             chase,
             look: (0.0, 0.0),
             shake: 0.0,
+            skid: 0.0,
             zoom: 0.92,
             flyby: position,
             last_eye: Eye {
@@ -275,7 +279,11 @@ impl Session {
         self.time += dt;
         self.accumulator += dt;
         self.gear_down ^= controls.gear;
-        self.flaps_down ^= controls.flaps;
+        // One key does both: a car on the ground, flaps everywhere else.
+        let driving = self.world.driving().is_some();
+        let enter =
+            controls.enter && (driving || self.touch.is_some() || self.world.can_change_vehicle());
+        self.flaps_down ^= controls.flaps || (controls.enter && !enter);
         if self.world.player().on_ground() {
             self.gear_down = true;
         }
@@ -297,6 +305,8 @@ impl Session {
             flares: controls.flares,
             next_target: controls.target,
             switch_weapon: controls.weapon,
+            enter,
+            drive: controls.drive,
         };
         while self.accumulator >= FIXED_TIMESTEP {
             self.accumulator -= FIXED_TIMESTEP;
@@ -305,6 +315,9 @@ impl Session {
             input.fire_missile = false;
             input.next_target = false;
             input.switch_weapon = false;
+            input.enter = false;
+            input.drive.lights = false;
+            input.drive.next = false;
         }
         let step = dt as f32;
         self.effects.step(step);
@@ -326,6 +339,7 @@ impl Session {
             self.react(event, synth);
         }
         self.leave_trails();
+        self.car_smoke(step);
         if controls.camera && self.start != Start::Demo {
             self.view = match self.view {
                 View::Chase => View::Cockpit,
@@ -340,7 +354,7 @@ impl Session {
             message.left -= step;
         }
         self.messages.retain(|message| message.left > 0.0);
-        synth.set(self.sound());
+        synth.set(self.car_sound(self.sound()));
     }
 
     fn react(&mut self, event: &Event, synth: &mut Synth) {
@@ -445,14 +459,29 @@ impl Session {
             }
             Event::Gear { .. } => synth.play(Shot::Gear, 0.7, 0.0, 0.0),
             Event::Serviced => {
-                let armed = self.world.player().craft == Craft::Fighter;
-                let text = if armed && !self.world.is_peaceful() {
+                let text = if self.world.player().craft == Craft::Fighter {
                     "سوخت‌گیری و تجهیز کامل شد"
                 } else {
                     "سوخت‌گیری کامل شد"
                 };
                 self.say(text, GREEN);
             }
+            Event::Rearmed => self.say("مهمات دوباره پر شد", GREEN),
+            Event::EnteredCar { kind } => {
+                synth.play(Shot::Gear, 0.25, 0.0, 0.0);
+                if !matches!(self.view, View::Chase | View::Cockpit) {
+                    self.view = View::Chase;
+                }
+                self.look = (0.0, 0.0);
+                self.say(drive::name(kind), GREEN);
+            }
+            Event::LeftCar => {
+                self.view = View::Chase;
+                self.look = (0.0, 0.0);
+                self.say("به هواپیما بازگشتید", GREEN);
+            }
+            Event::MustStop => self.say("اول روی زمین کاملاً بایستید", AMBER),
+            Event::Bump { position, speed } => self.bump(position, speed, synth),
             Event::Docked => {
                 synth.play(Shot::Gear, 0.8, 0.0, 0.0);
                 self.say("به ایستگاه فضایی خوش آمدید", GREEN);
@@ -479,6 +508,7 @@ impl Session {
 
     fn leave_trails(&mut self) {
         let mut trails = Vec::new();
+        let mut embers = Vec::new();
         for (id, missile) in self.world.missiles() {
             let key = u64::from(id.0) << 8;
             if missile.is_burning() {
@@ -514,6 +544,21 @@ impl Session {
                     trails.push((key + 1, Trail::Burning, spot(0.0, 0.3, 4.0), velocity, 1.0));
                 }
                 JetStatus::Alive => {
+                    let reheat = jet.engine.reheat() as f32;
+                    if reheat > 0.3 && jet.craft == Craft::Fighter {
+                        trails.push((
+                            key + 5,
+                            Trail::Exhaust,
+                            spot(0.0, 0.1, 14.0),
+                            velocity,
+                            reheat,
+                        ));
+                        let nozzle = look(jet).nozzle.0;
+                        for side in [-1.0, 1.0] {
+                            embers
+                                .push((spot(side * nozzle.x, nozzle.y, nozzle.z + 1.0), velocity));
+                        }
+                    }
                     let hurt = 1.0 - (jet.structure / 55.0) as f32;
                     if hurt > 0.0 {
                         let at = spot(0.6, 0.3, 7.0);
@@ -537,15 +582,16 @@ impl Session {
         for (key, kind, at, velocity, power) in trails {
             self.effects.trail(key, kind, at, velocity, power);
         }
+        let near = self.last_eye.position;
+        for (at, velocity) in embers {
+            if at.distance(near) < 400.0 {
+                let back = -velocity.normalize_or(Vec3::NEG_Z);
+                self.effects.embers(at, back, velocity);
+            }
+        }
     }
 
     fn move_camera(&mut self, controls: &Controls, dt: f32) {
-        let player = self.world.player();
-        let (at, rotation) = self.pose(player);
-        self.chase = self
-            .chase
-            .slerp(rotation, 1.0 - (-6.5 * dt).exp())
-            .normalize();
         self.look.0 += controls.look.0;
         self.look.1 = (self.look.1 + controls.look.1).clamp(-1.3, 1.3);
         if controls.look == (0.0, 0.0) && self.view != View::Orbit {
@@ -553,6 +599,18 @@ impl Session {
             self.look = (self.look.0 * keep, self.look.1 * keep);
         }
         self.shake *= (-3.2 * dt).exp();
+        if let Some(mut eye) = self.car_eye(dt) {
+            let wobble = (self.time as f32 * 47.0).sin() * self.shake * 0.006;
+            eye.rotation = (eye.rotation * Quat::from_rotation_x(wobble)).normalize();
+            self.last_eye = self.fixed_eye.unwrap_or(eye);
+            return;
+        }
+        let player = self.world.player();
+        let (at, rotation) = self.pose(player);
+        self.chase = self
+            .chase
+            .slerp(rotation, 1.0 - (-6.5 * dt).exp())
+            .normalize();
         let reheat = player.engine.reheat() as f32;
         self.zoom += (0.90 + 0.09 * reheat - self.zoom) * (1.0 - (-2.0 * dt).exp());
 
@@ -697,6 +755,7 @@ impl Session {
             } else {
                 0.0
             },
+            motor: 0.0,
             volume: if demo { 0.35 } else { 0.8 },
         }
     }
@@ -725,10 +784,12 @@ impl Session {
         let mut streams = Vec::new();
         let mut extra = Vec::new();
         let mut flashes: Vec<Flash> = self.effects.flashes().collect();
+        let driven = self.driven().map(|(_, at, _)| at);
         let inside = self.view == View::Cockpit
+            && driven.is_none()
             && self.fixed_eye.is_none()
             && player.status != JetStatus::Destroyed;
-        let subject = self.pose(player).0;
+        let subject = driven.unwrap_or_else(|| self.pose(player).0);
 
         for jet in self.world.jets().iter().chain(self.friends.jets()) {
             if jet.status == JetStatus::Destroyed {
@@ -761,7 +822,7 @@ impl Session {
                 rotation,
                 motions: motions(jet),
                 heat: reheat as f32,
-                tracked: own,
+                tracked: own && driven.is_none(),
             });
             let at = |p: Vec3| position + (rotation * p).as_dvec3();
             if !(own && inside) {
@@ -786,7 +847,7 @@ impl Session {
                             rotation,
                             shape: [
                                 radius,
-                                plume.core_length() as f32 * 1.25,
+                                plume.core_length() as f32 * 1.75,
                                 plume.cell_length() as f32,
                                 plume.cells as f32,
                             ],
@@ -836,6 +897,7 @@ impl Session {
         if !inside {
             self.thrusters(&eye, &mut extra);
         }
+        self.draw_cars(&eye, &mut draws, &mut extra, &mut flashes);
         self.weapons(&eye, &mut draws, &mut streams, &mut extra, &mut flashes);
 
         let scale = size.1 as f32 / 1_080.0;
@@ -846,8 +908,8 @@ impl Session {
         let focus = if inside {
             (400.0, 1.6 * scale)
         } else {
-            let distance = subject.distance(eye.position) as f32;
-            (distance.clamp(4.0, 600.0), 1.1 * scale)
+            // Outside, everything is far enough away to be sharp.
+            (400.0, 0.0)
         };
         Frame {
             eye,

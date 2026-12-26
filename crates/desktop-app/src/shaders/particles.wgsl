@@ -61,20 +61,27 @@ struct VOut {
     let n1 = textureSampleLevel(noise_map, tiled, q + vec2f(0.0, i.look.z * 0.10), 0.0);
     let n2 = textureSampleLevel(noise_map, tiled, q * 2.7 - vec2f(i.look.z * 0.12, 0.0), 0.0);
     let puff = n1.r * 0.62 + n2.b * 0.55;
-    var density = smoothstep(0.0, 0.55, (1.0 - r2) * 1.25 - (1.05 - puff) * mix(0.55, 1.10, i.look.z));
+    // A third, fine layer gives billows their cauliflower edge.
+    let n3 = textureSampleLevel(noise_map, tiled, q * 6.1 + vec2f(i.look.z * 0.16, i.look.y), 0.0);
+    let crisp = puff + (n3.g - 0.5) * 0.34;
+    var density = smoothstep(0.0, 0.42, (1.0 - r2) * 1.30 - (1.08 - crisp) * mix(0.62, 1.22, i.look.z));
     if (kind == 4) { density = (1.0 - r2) * (1.0 - r2) * (0.55 + 0.6 * n1.g); }
     let alpha = clamp(density * i.color.a, 0.0, 1.0) * soft * near;
     let bulge = sqrt(max(1.0 - r2, 0.0));
     let toward = -normalize(i.rel);
-    let n = normalize(i.right * (i.uv.x + (n2.g - 0.5) * 1.3) + i.up * (i.uv.y + (n1.b - 0.5) * 1.3) + toward * (bulge + 0.25));
+    let n = normalize(i.right * (i.uv.x + (n2.g - 0.5) * 1.5 + (n3.b - 0.5) * 0.9) + i.up * (i.uv.y + (n1.b - 0.5) * 1.5 + (n3.r - 0.5) * 0.9) + toward * (bulge + 0.25));
     let lit = cloud_shadow(i.rel + g.camera.xyz);
     let wrap = clamp(dot(n, g.sun.xyz) * 0.62 + 0.38, 0.0, 1.0);
     let forward = pow(max(dot(-toward, g.sun.xyz), 0.0), 6.0) * (1.0 - density) * 1.4;
-    var color = i.color.rgb * (g.sun_color.rgb * lit * (wrap + forward) / PI + irradiance(n) * 0.95);
+    // Folds between the billows lie in shade, and light bleeds through rims.
+    let fold = mix(0.42, 1.12, smoothstep(0.30, 0.95, crisp)) * mix(0.72, 1.0, n.y * 0.5 + 0.5);
+    var color = i.color.rgb * (g.sun_color.rgb * lit * (wrap * fold + forward) / PI + irradiance(n) * 0.95 * fold);
     if (i.look.w > 0.0) {
         // Fireball: black-body colours where it is densest.
-        let heat = clamp(i.look.w * (0.35 + 1.05 * puff) * (0.5 + 0.7 * bulge) - i.look.z * 0.25, 0.0, 1.6);
-        color += vec3f(16.0, 5.6, 1.35) * pow(heat, 2.6) + vec3f(6.0, 0.9, 0.08) * pow(heat, 1.2) * 0.5;
+        // Dark cracks open first; the glow then retreats into the folds.
+        let crack = smoothstep(0.40, 0.92, crisp + 0.16 * bulge - i.look.z * 0.50);
+        let heat = clamp(i.look.w * (0.08 + 1.20 * crack) * (0.45 + 0.70 * bulge) - i.look.z * 0.22, 0.0, 1.6);
+        color += vec3f(9.5, 2.6, 0.32) * pow(heat, 2.5) + vec3f(6.0, 0.85, 0.05) * pow(heat, 1.15) * 0.45 + vec3f(9.0, 8.0, 5.6) * pow(max(heat - 0.75, 0.0), 2.0);
     }
     let t = exp(-haze(i.rel));
     color = color * t + sky(normalize(vec3f(i.rel.x, max(i.rel.y, 0.0) + 0.5, i.rel.z)), 2.0) * (1.0 - t);

@@ -173,6 +173,11 @@ impl Missile {
                 self.body.velocity -= direction * 0.09 * effort * lateral.length() * dt;
             }
         }
+        if track.is_none() && self.is_burning() {
+            // Without a target the fins hold the course against gravity.
+            let up = -DVec3::Z * STANDARD_GRAVITY;
+            lateral = up - direction * up.dot(direction);
+        }
         let boost = if self.is_burning() {
             self.spec.boost
         } else {

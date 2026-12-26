@@ -7,6 +7,7 @@ use combat::{
 use flight_model::{ControlInputs, EntityId, FlightState, atmosphere, attitude};
 use glam::DVec3;
 
+use crate::car::{self, Car, CarKind, DriveInput};
 use crate::iran::{self, Airport};
 use crate::{Craft, Jet, JetStatus, STRUCTURE, Team, city, space, terrain};
 
@@ -23,6 +24,10 @@ const INTERMISSION: f64 = 6.0;
 const SCRAMBLE_HEIGHT: f64 = 450.0;
 /// Time to rearm and refuel a parked aircraft, in seconds.
 const SERVICE_TIME: f64 = 5.0;
+/// Time until an empty weapon is filled again in a peaceful sky, in seconds.
+const REARM_TIME: f64 = 8.0;
+/// Reach of the walk from the aircraft to a car, in metres.
+const WALK: f64 = 60.0;
 /// Share of missile damage that the player takes.
 const PLAYER_ARMOUR: f64 = 0.36;
 
@@ -55,6 +60,10 @@ pub struct PlayerInput {
     pub next_target: bool,
     /// Switch between infrared and radar missiles, on the press.
     pub switch_weapon: bool,
+    /// Leave the aircraft for a car or return to it, on the press.
+    pub enter: bool,
+    /// Commands for the car, while the player drives.
+    pub drive: DriveInput,
 }
 
 /// Mission progress.
@@ -179,6 +188,24 @@ pub enum Event {
     },
     /// The player's aircraft was rearmed and refuelled on the runway.
     Serviced,
+    /// Empty weapons were filled again in a peaceful sky.
+    Rearmed,
+    /// The player got into a car.
+    EnteredCar {
+        /// Model of the car.
+        kind: CarKind,
+    },
+    /// The player returned to the aircraft.
+    LeftCar,
+    /// The player cannot change the vehicle while it moves or flies.
+    MustStop,
+    /// The player's car hit something.
+    Bump {
+        /// Where the car is.
+        position: DVec3,
+        /// Speed of the impact in m/s.
+        speed: f64,
+    },
     /// The player docked with the space station.
     Docked,
     /// The player crossed the edge of space.
@@ -246,6 +273,9 @@ pub struct World {
     parked: f64,
     docked: bool,
     visited: u32,
+    dry: f64,
+    cars: Vec<Car>,
+    driving: Option<usize>,
     rng: Rng,
 }
 
@@ -276,6 +306,9 @@ impl World {
             parked: 0.0,
             docked: false,
             visited: 0,
+            dry: 0.0,
+            cars: Vec::new(),
+            driving: None,
             rng: Rng::new(seed ^ 0xA5A5),
         };
         world.spawn_wave();
@@ -371,7 +404,146 @@ impl World {
         world.events.clear();
         world.stage = Stage::Scramble;
         world.wave = 0;
+        world.park_cars();
         world
+    }
+
+    /// Whether the player can fire: the fighter always carries live weapons.
+    pub fn is_armed(&self) -> bool {
+        self.player().craft == Craft::Fighter && self.driving.is_none()
+    }
+
+    /// Cars on the map: three behind the closest terminal, and three that the
+    /// player finds beside the aircraft.
+    pub fn cars(&self) -> &[Car] {
+        &self.cars
+    }
+
+    /// The car that the player drives.
+    pub fn driving(&self) -> Option<&Car> {
+        self.driving.and_then(|index| self.cars.get(index))
+    }
+
+    /// Whether the player can change between the aircraft and a car now.
+    pub fn can_change_vehicle(&self) -> bool {
+        match self.driving() {
+            Some(car) => car.is_stopped(),
+            None => {
+                let jet = self.player();
+                jet.is_alive()
+                    && !self.autopilot
+                    && self.bandits_left() == 0
+                    && jet.on_ground()
+                    && jet.state().velocity.length() < 2.5
+            }
+        }
+    }
+
+    /// Puts the cars at the closest airport.
+    fn park_cars(&mut self) {
+        let p = self.player().state().position;
+        let airport = iran::nearest_airport(p.x, p.y);
+        let terminal = car::at_terminal(airport);
+        let beside = if self.player().height() < 6.0 {
+            self.cars_beside()
+        } else {
+            terminal.clone()
+        };
+        self.cars = beside.into_iter().chain(terminal).collect();
+    }
+
+    /// The three cars abreast next to the aircraft, on the side that is free.
+    fn cars_beside(&self) -> [Car; 3] {
+        let jet = self.player();
+        let state = jet.state();
+        let heading = attitude::to_heading_pitch_roll(state.attitude).0;
+        let (sin, cos) = heading.sin_cos();
+        let reach = if jet.craft == Craft::Airliner {
+            27.0
+        } else {
+            14.0
+        };
+        let place = |side: f64, slot: f64| {
+            let (ahead, right) = (1.0, side * (reach + 3.6 * slot));
+            (
+                state.position.x + ahead * cos - right * sin,
+                state.position.y + ahead * sin + right * cos,
+            )
+        };
+        let free = |side: f64| {
+            (0..3).all(|slot| {
+                let (north, east) = place(side, f64::from(slot));
+                !car::is_blocked(north, east)
+            })
+        };
+        let side = if free(1.0) { 1.0 } else { -1.0 };
+        let mut slot = 0.0;
+        CarKind::ALL.map(|kind| {
+            let (north, east) = place(side, slot);
+            slot += 1.0;
+            Car::new(kind, north, east, heading)
+        })
+    }
+
+    /// Changes between the aircraft and a car.
+    fn change_vehicle(&mut self) {
+        if !self.can_change_vehicle() {
+            self.events.push(Event::MustStop);
+            return;
+        }
+        if let Some(index) = self.driving.take() {
+            self.cars[index].stop();
+            self.events.push(Event::LeftCar);
+            return;
+        }
+        let own = self.player().state().position;
+        let gap = |car: &Car| (car.pose.position - own).truncate().length();
+        if self.cars.iter().all(|car| gap(car) > WALK) {
+            self.park_cars();
+        }
+        let nearest =
+            (0..self.cars.len()).min_by(|a, b| gap(&self.cars[*a]).total_cmp(&gap(&self.cars[*b])));
+        if let Some(index) = nearest {
+            self.driving = Some(index);
+            self.events.push(Event::EnteredCar {
+                kind: self.cars[index].kind,
+            });
+        }
+    }
+
+    /// Moves the player's car.
+    fn drive(&mut self, input: &PlayerInput, dt: f64) {
+        if input.enter {
+            self.change_vehicle();
+        }
+        let Some(index) = self.driving else {
+            return;
+        };
+        if input.drive.next {
+            let car = &mut self.cars[index];
+            car.kind = car.kind.next();
+            let kind = car.kind;
+            self.events.push(Event::EnteredCar { kind });
+        }
+        let hull = if self.player().craft == Craft::Airliner {
+            3.6
+        } else {
+            2.4
+        };
+        let jet = self.player().state().position;
+        let others: Vec<DVec3> = (0..self.cars.len())
+            .filter(|other| *other != index)
+            .map(|other| self.cars[other].pose.position)
+            .collect();
+        let solid = |north: f64, east: f64| {
+            let near = |p: DVec3, reach: f64| (p.x - north).hypot(p.y - east) < reach;
+            near(jet, hull) || others.iter().any(|p| near(*p, 1.0)) || car::is_blocked(north, east)
+        };
+        let car = &mut self.cars[index];
+        if let Some(speed) = car.step(&input.drive, solid, dt) {
+            let position = car.pose.position;
+            self.events.push(Event::Bump { position, speed });
+        }
     }
 
     /// Hands the player's aircraft to a computer pilot, for the menu backdrop.
@@ -518,6 +690,21 @@ impl World {
     pub fn step(&mut self, input: &PlayerInput, dt: f64) {
         self.time += dt;
         self.select_target(input.next_target);
+        self.drive(input, dt);
+        let waiting = PlayerInput {
+            controls: ControlInputs {
+                brakes: 1.0,
+                gear: 1.0,
+                flaps: input.controls.flaps,
+                ..ControlInputs::default()
+            },
+            ..PlayerInput::default()
+        };
+        let input = if self.driving.is_some() {
+            &waiting
+        } else {
+            input
+        };
         for index in 0..self.jets.len() {
             self.fly(index, input, dt);
         }
@@ -604,6 +791,7 @@ impl World {
         }
 
         let commands = if index == 0 && !self.autopilot {
+            let armed = self.is_armed();
             let jet = &mut self.jets[0];
             if input.switch_weapon {
                 jet.selected = match jet.selected {
@@ -612,13 +800,11 @@ impl World {
                 };
                 jet.lock.reset();
             }
-            // Weapons stay safe in a peaceful sky.
-            let armed = self.stage != Stage::Free;
             PilotCommands {
                 controls: input.controls,
                 fire_gun: input.fire_gun && armed,
                 fire_missile: input.fire_missile && armed,
-                countermeasure: input.flares,
+                countermeasure: input.flares && armed,
             }
         } else {
             self.computer_commands(index, dt)
@@ -655,6 +841,7 @@ impl World {
         if index == 0 {
             self.ground_events(was_on_ground, gear_command, dt);
             self.travel_events();
+            self.refill(dt);
         }
         let p = self.jets[index].state().position;
         if self.jets[index].struck_ground() || city::is_inside(p.x, p.y, -p.z) {
@@ -699,6 +886,19 @@ impl World {
             jet.gun.reload(loadout.rounds, loadout.rounds);
             self.parked = 0.0;
             self.events.push(Event::Serviced);
+        }
+    }
+
+    /// Fills empty weapons in a peaceful sky, where nobody waits for a landing.
+    fn refill(&mut self, dt: f64) {
+        let armed = self.stage == Stage::Free && self.is_armed();
+        let jet = &mut self.jets[0];
+        let empty = jet.gun.remaining() == 0 || jet.missiles_left() == 0 || jet.flares == 0;
+        self.dry = if armed && empty { self.dry + dt } else { 0.0 };
+        if self.dry > REARM_TIME {
+            self.dry = 0.0;
+            jet.rearm();
+            self.events.push(Event::Rearmed);
         }
     }
 
@@ -839,9 +1039,11 @@ impl World {
 
     fn launch_missile(&mut self, index: usize) {
         let jet = &mut self.jets[index];
-        let Some(target) = jet.lock.locked() else {
+        let target = jet.lock.locked();
+        // The player may fire without a lock; the missile then flies straight.
+        if target.is_none() && (index != 0 || self.autopilot) {
             return;
-        };
+        }
         if jet.missile_cooldown > 0.0 {
             return;
         }
@@ -850,7 +1052,7 @@ impl World {
             return;
         };
         jet.missile_cooldown = 0.8;
-        let missile = Missile::launch(spec, jet.id, jet.state(), station, Some(target));
+        let missile = Missile::launch(spec, jet.id, jet.state(), station, target);
         self.events.push(Event::Launch {
             position: missile.body.position,
             shooter: missile.shooter,

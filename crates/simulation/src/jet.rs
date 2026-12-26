@@ -400,6 +400,15 @@ impl Jet {
         self.flares = loadout.flares;
     }
 
+    /// Fills the gun, the rails and the dispensers in the air.
+    pub(crate) fn rearm(&mut self) {
+        let loadout = self.craft.loadout();
+        self.gun.reload(loadout.rounds, loadout.rounds);
+        self.infrared = loadout.infrared;
+        self.radar = loadout.radar;
+        self.flares = loadout.flares;
+    }
+
     /// Advances systems and flight physics by `dt` seconds.
     pub fn step(&mut self, dt: f64) {
         self.previous = *self.state();

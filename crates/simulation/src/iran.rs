@@ -342,15 +342,76 @@ const fn landmark(name: &'static str, north: f64, east: f64) -> Landmark {
 pub static AZADI: Landmark = landmark("برج آزادی", 53_350.0, -33_050.0);
 /// Milad Tower.
 pub static MILAD: Landmark = landmark("برج میلاد", 54_250.0, -31_280.0);
+/// Persepolis, near Shiraz.
+pub static PERSEPOLIS: Landmark = landmark("تخت جمشید", -55_770.0, -6_950.0);
+/// Half size of the terrace of Persepolis to the north and to the east.
+pub const TERRACE: (f64, f64) = (150.0, 105.0);
+/// Height of the terrace above the plain in metres.
+pub const TERRACE_HEIGHT: f64 = 12.0;
+
+/// Distance to the edge of the terrace; zero or less is on it.
+pub fn terrace_gap(north: f64, east: f64) -> f64 {
+    let n = (north - PERSEPOLIS.north).abs() - TERRACE.0;
+    let e = (east - PERSEPOLIS.east).abs() - TERRACE.1;
+    if n > 0.0 && e > 0.0 {
+        n.hypot(e)
+    } else {
+        n.max(e)
+    }
+}
+
+/// Old port of Bushehr: the edge of its quay on the shore.
+pub static HARBOUR: Landmark = landmark("بندر قدیم بوشهر", -69_600.0, -38_990.0);
+/// Height of the quay above the sea in metres.
+pub const QUAY: f64 = 2.4;
+
+/// Metres inland and along the shore (to the north-west) from the quay's edge.
+pub fn harbour_place(north: f64, east: f64) -> (f64, f64) {
+    let (n, e) = (north - HARBOUR.north, east - HARBOUR.east);
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    ((n + e) * half, (n - e) * half)
+}
+
+/// Where the main mosque of a city stands, in the middle of a block.
+pub fn mosque(city: &City) -> (f64, f64) {
+    let middle = |v: f64| (v / 100.0).floor() * 100.0 + 50.0;
+    (middle(city.north), middle(city.east))
+}
+
+/// Digs the basin of the port and levels the ground behind its quay.
+fn level_harbour(north: f64, east: f64, natural: f64) -> f64 {
+    let (inland, along) = harbour_place(north, east);
+    let outside = |v: f64, low: f64, high: f64| (low - v).max(v - high).max(0.0);
+    let gap = outside(inland, -75.0, 92.0).hypot(outside(along, -135.0, 135.0));
+    if gap >= 90.0 {
+        return natural;
+    }
+    let made = -6.0 + (QUAY - 0.08 + 6.0) * smooth((inland - 5.0) / 14.0);
+    natural + (made - natural) * smooth(1.0 - gap / 90.0)
+}
+
+/// Levels the ground around the old terrace and the port, as their builders did.
+pub(crate) fn level_sites(north: f64, east: f64, natural: f64) -> f64 {
+    let natural = level_harbour(north, east, natural);
+    let gap = terrace_gap(north, east);
+    if gap > 460.0 {
+        return natural;
+    }
+    static PLAIN: OnceLock<f64> = OnceLock::new();
+    let plain = *PLAIN.get_or_init(|| natural_height(PERSEPOLIS.north, PERSEPOLIS.east));
+    natural + (plain - natural) * smooth(1.0 - (gap - 60.0) / 400.0)
+}
+
 /// Mountains, buildings and seas to visit.
-pub static LANDMARKS: [Landmark; 9] = [
+pub static LANDMARKS: [Landmark; 10] = [
     AZADI,
     MILAD,
     landmark("قلهٔ دماوند", 58_780.0, -15_790.0),
     landmark("دریای خزر", 92_000.0, -30_000.0),
-    landmark("تخت جمشید", -55_770.0, -6_950.0),
+    PERSEPOLIS,
     landmark("تنگهٔ هرمز", -107_390.0, 49_980.0),
     landmark("شهر بوشهر", -69_400.0, -38_500.0),
+    HARBOUR,
     landmark("شهر یاسوج", -44_550.0, -29_350.0),
     landmark("شهر دهدشت", -42_300.0, -44_950.0),
 ];

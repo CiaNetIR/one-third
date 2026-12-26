@@ -41,6 +41,8 @@ pub struct SynthInput {
     pub warning_interval: f64,
     /// Ground speed on the wheels in m/s; zero in the air.
     pub rolling: f64,
+    /// Engine speed of a car as a share of its limit; zero without a car.
+    pub motor: f64,
     /// Master volume in `0..=1`.
     pub volume: f64,
 }
@@ -59,6 +61,7 @@ impl Default for SynthInput {
             seeker: 0,
             warning_interval: 0.0,
             rolling: 0.0,
+            motor: 0.0,
             volume: 0.8,
         }
     }
@@ -232,6 +235,9 @@ pub struct Synth {
     warning_clock: f32,
     warning_phase: f32,
     flicker: f32,
+    motor: f32,
+    motor_phase: f32,
+    motor_filter: Filter,
     voices: Vec<Voice>,
 }
 
@@ -263,6 +269,9 @@ impl Synth {
             warning_clock: 0.0,
             warning_phase: 0.0,
             flicker: 0.0,
+            motor: 0.0,
+            motor_phase: 0.0,
+            motor_filter: Filter::default(),
             voices: Vec::with_capacity(Self::MAX_VOICES),
         }
     }
@@ -396,7 +405,23 @@ impl Synth {
                 0.0
             };
 
-            let mono = engine + air + gun + seeker + beep;
+            // A four-cylinder engine: two firings per turn, one a little uneven.
+            self.motor += (input.motor as f32 - self.motor) * glide;
+            let motor = if self.motor > 0.01 {
+                let firing = 24.0 + 190.0 * self.motor;
+                self.motor_phase = (self.motor_phase + firing * 0.5 / rate).fract();
+                let bang = |shift: f32, size: f32| {
+                    let t = (self.motor_phase + shift).fract();
+                    size * (-t * 9.0).exp() * (t * TAU * 2.0).sin()
+                };
+                let pulse = bang(0.0, 1.0) + bang(0.5, 0.82) + n1 * 0.05;
+                let cut = 260.0 + 1_900.0 * self.motor;
+                self.motor_filter.run(pulse, cut, 0.9, rate).0 * (0.20 + 0.30 * self.motor)
+            } else {
+                0.0
+            };
+
+            let mono = engine + air + gun + seeker + beep + motor;
             let (mut left, mut right) = (mono, mono);
             // Uncorrelated lows widen the exhaust.
             let wide = self.roar[3].run(self.seed as f32 / u32::MAX as f32 - 0.5, 210.0, 0.7, rate);
