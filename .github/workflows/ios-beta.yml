@@ -210,11 +210,15 @@ jobs:
 
           - **Left thumb:** stick. Pull down to climb, left and right to roll.
           - **Right lever:** throttle. The amber part at the top is the afterburner.
-          - **GUN, MSL, FLARES:** hold to fire the cannon, tap for a missile, hold for flares.
-          - **TGT, WPN:** next target, infrared or radar missile.
-          - **< and >:** rudder and steering on the ground. **BRAKE:** wheel brakes and air brake.
-          - **GEAR, FLAPS, VIEW, ||:** top right. Drag the sky to look around.
+          - **مسلسل، موشک، شراره:** hold to fire the cannon, tap for a missile, hold for flares.
+          - **هدف، تعویض:** next target, infrared or radar missile.
+          - **< and >:** rudder and steering on the ground. **ترمز:** wheel brakes and air brake.
+          - **چرخ، فلپ، دوربین، ||:** landing gear, flaps, camera and pause. Drag the sky to look around.
 
-          If the game is slow, lower **3D resolution** in the menu. To report a problem, send air-dominion.log from the folder AIR DOMINION in the Files app.
+          ## Play together on Wi-Fi
+
+          Choose **بازی گروهی روی وای‌فای** in the menu. Windows and Linux players can join too. iOS asks once for access to the local network; allow it, or the game finds nobody. You can change it later under Settings, Privacy & Security, Local Network. Turn off a VPN if no room appears.
+
+          If the game is slow, lower **وضوح تصویر** (3D resolution) in the menu. To report a problem, send air-dominion.log from the folder AIR DOMINION in the Files app.
           NOTES
           gh release create "$version-ios-beta$BETA" dist/* --prerelease --latest=false --target "$GITHUB_SHA" --title "AIR DOMINION $version for iOS, beta $BETA" --notes-file notes.md

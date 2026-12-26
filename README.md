@@ -13,17 +13,17 @@ The game is written in Rust and draws with `wgpu` on DirectX 12 or Vulkan. Blend
 
 Get the newest build from [Releases](https://github.com/CiaNetIR/one-third/releases/latest).
 
-- **Windows 10 or 11:** unpack `air-dominion-windows-x64.zip` and run `air-dominion.exe`. The program is not signed, so SmartScreen may ask first.
-- **Linux:** unpack `air-dominion-linux-x64.tar.gz` and run `./air-dominion`. It needs glibc 2.35 and a Vulkan driver.
-
+- **Windows 10 or 11:** run `AirDominion-v*-windows-x64.exe`. The program is not signed, so SmartScreen may ask first.
+- **Linux Mint 22, Ubuntu 22.04 or newer:** make `AirDominion-v*-linux-x64` executable with `chmod +x` and run it. It needs glibc 2.35 and a Vulkan driver.
 - **iPhone and iPad (beta):** the newest `v*-ios-beta*` prerelease under [Releases](https://github.com/CiaNetIR/one-third/releases) has an unsigned `.ipa` for iOS 16 or newer. Sign and install it with your own certificate, for example in Feather.
 
-On a computer, keep the `assets` folder next to the program. If the frame rate is low, reduce **وضوح تصویر** (3D resolution) in the menu. `air-dominion --help` lists the command line options.
+On a computer, the game is one file with everything inside. If the frame rate is low, reduce **وضوح تصویر** (3D resolution) in the menu. `air-dominion --help` lists the command line options.
 
 ## Features
 
 - **Modes:** combat, open world, airliner and space mission.
-- **World:** a map of Iran, 328 km wide, from real elevation data, with the Alborz, Damavand, the Zagros, the Caspian Sea and the Persian Gulf, eight cities, Milad and Azadi towers, ten airports and the training island.
+- **Together:** up to eight players in the same Wi-Fi share one sky, on Windows, Linux and iOS.
+- **World:** a map of Iran, 328 km wide, from real elevation data, with the Alborz, Damavand, the Zagros, the Caspian Sea and the Persian Gulf, eleven cities from Tehran to Bushehr, Yasuj and Dehdasht, Milad and Azadi towers, eleven airports and the training island.
 - **Space:** the sky turns black and the Earth round on the way up, without a loading screen. Thrusters steer the spaceplane to the docking port.
 - **Flight:** six degrees of freedom at 120 Hz, with aerodynamics from F-16 wind-tunnel tables (NASA TP-1538), stall and wave drag, fly-by-wire limits, landing gear, flaps and wheel brakes.
 - **Combat:** a 20 mm cannon with a lead pipper, infrared and radar missiles with proportional navigation, seeker lock, flares and chaff, and a radar warning receiver.
@@ -55,6 +55,16 @@ On a computer, keep the `assets` folder next to the program. If the frame rate i
 On iPhone and iPad, the left thumb flies with a stick and the right thumb has the throttle lever and the weapons. The menu explains every button.
 
 The browser client shows its own keys in its start menu.
+
+## Play together on Wi-Fi
+
+1. On every device, choose **بازی گروهی روی وای‌فای** (group game on Wi-Fi) in the main menu.
+2. One player chooses **میزبانی بازی** (host), waits for the others and starts the flight.
+3. The others pick the room from the list, or enter the address that the host sees on the screen. They can also join a flight that has already started.
+
+Every friend has a marker with name and distance. Enemies, damage and scores belong to each player alone, so friends cannot shoot each other down.
+
+If no room appears: allow the game in the Windows firewall for private networks, allow access to the local network on iOS, turn off VPNs, and check that the router lets its devices talk to each other. Guest networks often do not. The host uses UDP port 47890, the search 47891.
 
 ## Build and run
 
@@ -109,7 +119,7 @@ cargo test --workspace --locked
 
 ## Release and deploy
 
-[`release.yml`](.github/workflows/release.yml) builds the models and both desktop packages, renders test pictures with them and publishes a GitHub Release. Raise `version` in `Cargo.toml`, then run the workflow from the **Actions** tab or push a matching `v*` tag.
+[`release.yml`](.github/workflows/release.yml) builds the models, packs them with the program into one file for each system, renders test pictures with those files and publishes a GitHub Release. Raise `version` in `Cargo.toml`, then run the workflow from the **Actions** tab or push a matching `v*` tag.
 
 [`ios-beta.yml`](.github/workflows/ios-beta.yml) builds the unsigned iOS app, starts it in the simulator and publishes the `.ipa` as a prerelease. Run it from the **Actions** tab with the number of the beta.
 

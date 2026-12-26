@@ -13,6 +13,7 @@ use simulation::{
 
 use crate::commands::Controls;
 use crate::effects::{self, Effects, Trail};
+use crate::friends::{Friends, Kind};
 use crate::hud;
 use crate::mission::Mission;
 use crate::overlay::{AMBER, Canvas, Color, GREEN, Margins, RED, WHITE};
@@ -120,6 +121,10 @@ pub(crate) struct Session {
     pub(crate) touch: Option<Margins>,
     /// Camera set from outside, for screenshots.
     pub(crate) fixed_eye: Option<Eye>,
+    /// Other players in the same flight.
+    pub(crate) friends: Friends,
+    /// Missiles and countermeasures that the player has fired.
+    pub(crate) fired: (u8, u8),
     start: Start,
     accumulator: f64,
     effects: Effects,
@@ -144,6 +149,7 @@ fn ground_at(position: DVec3) -> f64 {
 }
 
 impl Session {
+    #[cfg(not(target_os = "ios"))]
     pub(crate) fn new(seed: u32, difficulty: f64, start: Start) -> Self {
         let mut world = match start {
             Start::Runway => World::scramble(seed, difficulty),
@@ -154,13 +160,22 @@ impl Session {
     }
 
     /// Starts the flight that the player chose in the menu.
+    #[cfg(not(target_os = "ios"))]
     pub(crate) fn launch(mission: &Mission, seed: u32, difficulty: f64) -> Self {
+        Self::launch_beside(mission, seed, difficulty, 0.0)
+    }
+
+    /// Like [`Self::launch`], some places away from the first player.
+    pub(crate) fn launch_beside(mission: &Mission, seed: u32, difficulty: f64, slot: f64) -> Self {
+        let mut world = mission.world(seed, difficulty);
         let start = if mission.airborne {
+            world.shift_start(0.0, 60.0 * slot);
             Start::Air
         } else {
+            world.shift_start(70.0 * slot, 0.0);
             Start::Runway
         };
-        Self::with_world(mission.world(seed, difficulty), start)
+        Self::with_world(world, start)
     }
 
     /// Shows the chosen aircraft at the chosen place, behind the menu.
@@ -203,6 +218,8 @@ impl Session {
             flaps_down: start == Start::Runway,
             touch: None,
             fixed_eye: None,
+            friends: Friends::default(),
+            fired: (0, 0),
             start,
             accumulator: 0.0,
             effects: Effects::new(),
@@ -224,6 +241,11 @@ impl Session {
             session.say(&text, GREEN);
         }
         session
+    }
+
+    /// Shows a message about the network.
+    pub(crate) fn tell(&mut self, text: &str) {
+        self.say(text, AMBER);
     }
 
     fn say(&mut self, text: &str, color: Color) {
@@ -286,8 +308,22 @@ impl Session {
         }
         let step = dt as f32;
         self.effects.step(step);
-        for event in self.world.drain_events() {
-            self.react(&event, synth);
+        let mut events = self.world.drain_events();
+        for event in &events {
+            let me = self.world.player().id;
+            match event {
+                Event::Launch { shooter, .. } if *shooter == me => {
+                    self.fired.0 = self.fired.0.wrapping_add(1);
+                }
+                Event::Flare { owner, .. } if *owner == me => {
+                    self.fired.1 = self.fired.1.wrapping_add(1);
+                }
+                _ => {}
+            }
+        }
+        events.extend(self.friends.step(dt));
+        for event in &events {
+            self.react(event, synth);
         }
         self.leave_trails();
         if controls.camera && self.start != Start::Demo {
@@ -434,6 +470,7 @@ impl Session {
         self.world
             .jets()
             .iter()
+            .chain(self.friends.jets())
             .find(|jet| jet.id == id)
             .map_or(Vec3::ZERO, |jet| {
                 world_to_render(jet.state().velocity).as_vec3()
@@ -451,12 +488,23 @@ impl Session {
                 trails.push((key, Trail::Missile, tail, velocity, 1.0));
             }
         }
+        for round in &self.friends.rounds {
+            let kind = match round.kind {
+                Kind::Missile if round.is_burning() => Trail::Missile,
+                Kind::Flare => Trail::Flare,
+                _ => continue,
+            };
+            let velocity = world_to_render(round.velocity).as_vec3();
+            let at = world_to_render(round.position);
+            let tail = at - velocity.normalize_or_zero().as_dvec3() * 1.8;
+            trails.push((u64::from(round.id) << 8, kind, tail, velocity, 1.0));
+        }
         for flare in self.world.flares() {
             let at = world_to_render(flare.body.position);
             let velocity = world_to_render(flare.body.velocity).as_vec3();
             trails.push((u64::from(flare.id.0) << 8, Trail::Flare, at, velocity, 1.0));
         }
-        for jet in self.world.jets() {
+        for jet in self.world.jets().iter().chain(self.friends.jets()) {
             let key = u64::from(jet.id.0) << 8;
             let (at, rotation) = self.pose(jet);
             let velocity = world_to_render(jet.state().velocity).as_vec3();
@@ -682,7 +730,7 @@ impl Session {
             && player.status != JetStatus::Destroyed;
         let subject = self.pose(player).0;
 
-        for jet in self.world.jets() {
+        for jet in self.world.jets().iter().chain(self.friends.jets()) {
             if jet.status == JetStatus::Destroyed {
                 continue;
             }
@@ -865,14 +913,23 @@ impl Session {
         flashes: &mut Vec<Flash>,
     ) {
         let back = FIXED_TIMESTEP - self.accumulator;
-        for (id, missile) in self.world.missiles() {
+        let own = self.world.missiles().iter().map(|(id, missile)| {
             let body = &missile.body;
-            let position = world_to_render(body.position - body.velocity * back);
-            let forward = world_to_render(body.velocity)
+            let radar = missile.spec.kind == combat::WeaponKind::RadarMissile;
+            let position = body.position - body.velocity * back;
+            (id.0, position, body.velocity, radar, missile.is_burning())
+        });
+        let shown = self.friends.rounds.iter();
+        let theirs = shown
+            .clone()
+            .filter(|r| r.kind == Kind::Missile)
+            .map(|r| (r.id, r.position, r.velocity, false, r.is_burning()));
+        for (id, position, velocity, radar, burning) in own.chain(theirs) {
+            let position = world_to_render(position);
+            let forward = world_to_render(velocity)
                 .as_vec3()
                 .normalize_or(Vec3::NEG_Z);
             let rotation = along(-forward);
-            let radar = missile.spec.kind == combat::WeaponKind::RadarMissile;
             draws.push(Draw {
                 model: if radar {
                     ModelId::RadarMissile
@@ -885,7 +942,7 @@ impl Session {
                 heat: 0.0,
                 tracked: false,
             });
-            if missile.is_burning() {
+            if burning {
                 let tail = position - forward.as_dvec3() * 1.55;
                 let place = (tail - eye.position).as_vec3();
                 extra.push(effects::glow(place, 1.5, vec3(1.0, 0.72, 0.42) * 26.0));
@@ -893,7 +950,7 @@ impl Session {
                     position: tail,
                     rotation,
                     shape: [0.14, 4.2, 0.42, 5.0],
-                    state: [1.0, id.0 as f32 * 0.37, 0.0, 1.0],
+                    state: [1.0, (id % 1_000) as f32 * 0.37, 0.0, 1.0],
                 });
                 flashes.push(Flash {
                     position: tail,
@@ -902,12 +959,19 @@ impl Session {
                 });
             }
         }
-        for bullet in self.world.bullets().iter().filter(|b| b.tracer) {
-            let body = &bullet.body;
-            let position = world_to_render(body.position - body.velocity * back);
-            let forward = world_to_render(body.velocity).as_vec3().normalize_or_zero();
+        let own = self.world.bullets().iter().filter(|b| b.tracer).map(|b| {
+            let position = b.body.position - b.body.velocity * back;
+            (position, b.body.velocity, b.team == Team::Blue)
+        });
+        let theirs = shown
+            .clone()
+            .filter(|r| r.kind == Kind::Tracer)
+            .map(|r| (r.position, r.velocity, true));
+        for (position, velocity, friendly) in own.chain(theirs) {
+            let position = world_to_render(position);
+            let forward = world_to_render(velocity).as_vec3().normalize_or_zero();
             let place = (position - eye.position).as_vec3();
-            let color = if bullet.team == Team::Blue {
+            let color = if friendly {
                 vec3(1.0, 0.46, 0.14)
             } else {
                 vec3(0.35, 1.0, 0.40)
@@ -916,9 +980,13 @@ impl Session {
             let width = 0.055 + place.length() * 0.0009;
             extra.push(effects::streak(place, width, forward * 5.0, color * 30.0));
         }
-        for flare in self.world.flares() {
-            let position = world_to_render(flare.body.position);
-            let left = (1.0 - flare.age as f32 / 4.0).clamp(0.0, 1.0).sqrt();
+        let own = self.world.flares().iter().map(|f| (f.body.position, f.age));
+        let theirs = shown
+            .filter(|r| r.kind == Kind::Flare)
+            .map(|r| (r.position, r.age));
+        for (position, age) in own.chain(theirs) {
+            let position = world_to_render(position);
+            let left = (1.0 - age as f32 / 4.0).clamp(0.0, 1.0).sqrt();
             let place = (position - eye.position).as_vec3();
             let color = vec3(1.0, 0.86, 0.66);
             extra.push(effects::glow(place, 0.6, color * 70.0 * left));

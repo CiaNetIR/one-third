@@ -291,6 +291,30 @@ impl Jet {
         self.body.set_velocity(velocity);
     }
 
+    /// Places the aircraft in another state at once.
+    pub(crate) fn relocate(&mut self, state: FlightState) {
+        if let Ok(body) = RigidBodyModel::new(state, *self.body.mass_properties()) {
+            self.body = body;
+            self.previous = state;
+            self.air = state.air_data(DVec3::ZERO);
+        }
+    }
+
+    /// Follows an aircraft that somebody else flies, for example over a
+    /// network: the state is given, and only the moving parts are simulated.
+    pub fn follow(&mut self, state: FlightState, controls: &ControlInputs, dt: f64) {
+        self.relocate(state);
+        self.controls = controls.sanitized();
+        // The inputs are finite, so the engine cannot reject them.
+        let _ = self
+            .engine
+            .update(self.controls.throttle, &self.air, true, dt);
+        let _ = self.surfaces.update(&self.controls, dt);
+        let _ = self
+            .gear
+            .update(&self.controls, self.body.state(), terrain::surface, dt);
+    }
+
     /// Whether the aircraft can fight.
     pub fn is_alive(&self) -> bool {
         self.status == JetStatus::Alive

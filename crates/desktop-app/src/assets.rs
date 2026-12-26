@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -189,12 +189,15 @@ impl Store {
 }
 
 /// Writes a copy of a program that carries the named files of a store.
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn write_pack(
     program: &Path,
     store: &Store,
     names: &[String],
     target: &Path,
 ) -> std::io::Result<()> {
+    use std::io::Write;
+
     let mut out = std::io::BufWriter::new(std::fs::File::create(target)?);
     let mut at = std::io::copy(&mut std::fs::File::open(program)?, &mut out)?;
     let mut list = String::new();

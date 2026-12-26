@@ -126,6 +126,31 @@ impl Input {
         self.look = (0.0, 0.0);
     }
 
+    /// Digits, dots and backspaces that were typed since the last frame.
+    pub(crate) fn typed(&self) -> String {
+        const DIGITS: [[KeyCode; 10]; 2] = {
+            use KeyCode::*;
+            [
+                [
+                    Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
+                ],
+                [
+                    Numpad0, Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7,
+                    Numpad8, Numpad9,
+                ],
+            ]
+        };
+        let read = |code: &KeyCode| match code {
+            KeyCode::Period | KeyCode::NumpadDecimal => Some('.'),
+            KeyCode::Backspace => Some('\u{8}'),
+            _ => DIGITS
+                .iter()
+                .find_map(|row| row.iter().position(|digit| digit == code))
+                .and_then(|digit| char::from_digit(digit as u32, 10)),
+        };
+        self.pressed.iter().filter_map(read).collect()
+    }
+
     pub(crate) fn menu(&self) -> Menu {
         let pad = |button| self.pad_pressed.contains(&button);
         Menu {

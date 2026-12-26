@@ -319,6 +319,15 @@ fn guides(canvas: &mut Canvas, session: &Session, eye: &Eye, size: Vec2, s: f32)
     if (2_600.0..150_000.0).contains(&gap) && own.z > -60_000.0 {
         mark(field, airport.name, BLUE);
     }
+    const FRIEND: Color = [0.45, 0.95, 1.0, 0.95];
+    for friend in session.friends.list.iter().filter(|f| f.jet.is_alive()) {
+        let position = friend.jet.state().position - DVec3::Z * 4.0;
+        if friend.paused {
+            mark(position, &format!("{} (توقف)", friend.name), FRIEND);
+        } else {
+            mark(position, &friend.name, FRIEND);
+        }
+    }
     if !session.world.is_peaceful() {
         return;
     }
@@ -378,6 +387,10 @@ fn scope(canvas: &mut Canvas, session: &Session, centre: Vec2, r: f32, s: f32) {
             1.6 * s,
             BLUE,
         );
+    }
+    for jet in session.friends.jets().filter(|jet| jet.is_alive()) {
+        let (at, _) = place(jet.state().position);
+        canvas.circle(at, 4.0 * s, 2.4 * s, [0.45, 0.95, 1.0, 1.0]);
     }
     for jet in world.jets().iter().skip(1).filter(|jet| jet.is_alive()) {
         let (at, _) = place(jet.state().position);

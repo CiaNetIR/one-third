@@ -18,6 +18,7 @@ use crate::desktop::Options;
 use crate::game::Session;
 use crate::gpu::{open_device, plain_format, scaled};
 use crate::input::Input;
+use crate::lobby::{Lobby, Outcome};
 use crate::menu::{Choice, Page, Screen, Settings};
 use crate::mission::Mission;
 use crate::overlay::{Align, WHITE};
@@ -148,6 +149,7 @@ struct App {
     sound: Sound,
     session: Session,
     menu: Option<Screen>,
+    lobby: Lobby,
     pointer: Option<Vec2>,
     pointer_moved: bool,
     last: Instant,
@@ -174,6 +176,7 @@ pub(crate) fn run(options: Options) -> Result<(), String> {
         input: Input::new(),
         sound: Sound::open(),
         menu: Some(Screen::new(Page::Main)),
+        lobby: Lobby::new(),
         pointer: None,
         pointer_moved: false,
         last: Instant::now(),
@@ -216,7 +219,9 @@ impl App {
     fn choose(&mut self, choice: Choice, by: i32, event_loop: &ActiveEventLoop) {
         match choice {
             Choice::Start => {}
+            Choice::Lan => return self.lobby.enter(),
             Choice::ToMain => {
+                self.lobby.leave();
                 self.session = Session::preview(&self.settings.mission, self.options.seed);
                 self.menu = Some(Screen::new(Page::Main));
                 return;
@@ -234,10 +239,14 @@ impl App {
                 return;
             }
         }
+        self.take_off();
+    }
+
+    /// Starts the chosen flight, alone or with friends.
+    fn take_off(&mut self) {
         self.missions += 1;
         let seed = self.options.seed.wrapping_add(self.missions * 101);
-        let difficulty = self.settings.difficulty();
-        self.session = Session::launch(&self.settings.mission, seed, difficulty);
+        self.session = self.lobby.launch(&self.settings, seed);
         self.input.set_throttle(self.session.first_throttle());
         self.menu = None;
         self.capture_pointer(true);
@@ -260,8 +269,20 @@ impl App {
         let size = vec2(width as f32, height as f32);
         let menu = self.input.menu();
         let click = self.input.click();
-        if let Some(mut screen) = self.menu {
-            let pointer = self.pointer.filter(|_| self.pointer_moved || click);
+        let pointer = self.pointer.filter(|_| self.pointer_moved || click);
+        self.lobby.poll();
+        if self.lobby.open {
+            let typed = self.input.typed();
+            let pointer = (pointer, click);
+            let settings = &mut self.settings;
+            match self.lobby.update(menu, &typed, pointer, size, settings) {
+                Some(Outcome::Fly) => self.take_off(),
+                Some(Outcome::Close | Outcome::Preview) => {
+                    self.session = Session::preview(&self.settings.mission, self.options.seed);
+                }
+                None => {}
+            }
+        } else if let Some(mut screen) = self.menu {
             let choice = screen.update(menu, pointer, click, size, &self.settings);
             self.menu = Some(screen);
             if let Some((choice, by)) = choice {
@@ -288,6 +309,7 @@ impl App {
             };
             self.session.update(&controls, dt, &mut synth);
         }
+        self.lobby.exchange(&mut self.session, paused, dt);
         drop(synth);
         if self.menu.is_none() && self.session.is_over() {
             self.menu = Some(Screen::new(Page::Over(self.session.result())));
@@ -313,7 +335,9 @@ impl App {
         );
         renderer.resize(size);
         let mut frame = self.session.frame(size, self.menu.is_none());
-        if let Some(screen) = &self.menu {
+        if self.lobby.open {
+            self.lobby.draw(&mut frame.overlay, size, &self.settings);
+        } else if let Some(screen) = &self.menu {
             screen.draw(&mut frame.overlay, size, &self.settings);
         }
         if self.show_stats {

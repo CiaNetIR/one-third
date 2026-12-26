@@ -263,6 +263,30 @@ mod tests {
     }
 
     #[test]
+    fn the_cities_of_the_south_west_have_houses() {
+        for name in ["بوشهر", "یاسوج", "دهدشت"] {
+            let c = CITIES
+                .iter()
+                .find(|c| c.name == name)
+                .expect("the city exists");
+            let (n, e) = ((c.north / BLOCK) as i64, (c.east / BLOCK) as i64);
+            let all: Vec<_> = (-20..20)
+                .flat_map(|i| (-20..20).flat_map(move |j| buildings(n + i, e + j)))
+                .collect();
+            assert!(all.len() > 700, "{name}: {} buildings", all.len());
+            for b in &all {
+                // No corner of a house may hang in the air.
+                for (dn, de) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+                    let ground =
+                        terrain::height(b.north + dn * b.half_north, b.east + de * b.half_east);
+                    assert!(b.foot < ground, "{name}: a house floats");
+                }
+                assert!(!terrain::on_airfield(b.north, b.east), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn streets_and_runways_stay_free() {
         for b in tehran() {
             let gap = |v: f64| {

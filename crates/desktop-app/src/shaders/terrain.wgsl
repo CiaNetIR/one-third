@@ -11,12 +11,14 @@ struct VOut { @builtin(position) clip: vec4f, @location(0) rel: vec3f, @location
 }
 
 // Centres and half sizes of the cities, as in iran.rs.
-const CITY_COUNT = 8;
-const CITY = array<vec4f, 8>(
+const CITY_COUNT = 11;
+const CITY = array<vec4f, 11>(
     vec4f(-30700.0, -267700.0, 7400.0, 4600.0), vec4f(-42600.0, -270600.0, 2700.0, 1900.0),
     vec4f(-41310.0, -241500.0, 2000.0, 1900.0), vec4f(-27600.0, -203400.0, 2500.0, 2300.0),
     vec4f(-14600.0, -156200.0, 2500.0, 2000.0), vec4f(88000.0, -286200.0, 2800.0, 2300.0),
-    vec4f(-106000.0, -312600.0, 2600.0, 1900.0), vec4f(45300.0, -119400.0, 2100.0, 1300.0));
+    vec4f(-106000.0, -312600.0, 2600.0, 1900.0), vec4f(45300.0, -119400.0, 2100.0, 1300.0),
+    vec4f(-38500.0, -145600.0, 1500.0, 1500.0), vec4f(-29350.0, -170450.0, 1100.0, 1000.0),
+    vec4f(-44950.0, -172700.0, 1200.0, 1000.0));
 
 fn tex(p: vec2f, scale: f32) -> vec4f { return textureSample(noise_map, tiled, p / whole(scale)); }
 

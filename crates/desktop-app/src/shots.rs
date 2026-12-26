@@ -12,6 +12,7 @@ use crate::commands::Controls;
 use crate::desktop::Options;
 use crate::game::{Session, Start, View, look_along};
 use crate::gpu::open_device;
+use crate::lobby::Lobby;
 use crate::menu::{Page, Screen, Settings};
 use crate::mission::{Mission, Mode};
 use crate::render::{Detail, Eye, Renderer, airbase_position};
@@ -52,7 +53,9 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
         0.0
     };
     let mut flow = Flow::new(options.size, (notch, notch), options.seed);
-    if phone && options.scene != "touch-menu" {
+    if options.scene == "touch-lan" {
+        flow.show_lobby(Lobby::sample());
+    } else if phone && options.scene != "touch-menu" {
         flow.play(std::mem::replace(&mut session, stage("menu", 1)?), 1.0);
     }
     let store = crate::assets::Store::open()?;
@@ -63,7 +66,10 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
         if phone {
             return flow.frame(options.size);
         }
-        let plain = matches!(options.scene.as_str(), "forest" | "airbase" | "coast");
+        let plain = matches!(
+            options.scene.as_str(),
+            "forest" | "airbase" | "coast" | "lan"
+        );
         let mut frame = session.frame(options.size, !plain);
         if options.scene == "menu" {
             let settings = Settings {
@@ -72,6 +78,19 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
                 mission: Mission::default(),
             };
             Screen::new(Page::Main).draw(&mut frame.overlay, options.size, &settings);
+        }
+        if options.scene == "lan" {
+            let mission = Mission {
+                mode: Mode::Open,
+                airport: iran::AIRPORTS.len() - 1,
+                ..Mission::default()
+            };
+            let settings = Settings {
+                difficulty: 1,
+                scale: 1.0,
+                mission,
+            };
+            Lobby::sample().draw(&mut frame.overlay, options.size, &settings);
         }
         frame
     };
@@ -254,6 +273,34 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
             (30.0, 240.0),
             seed,
         ),
+        "bushehr" => aloft(
+            Craft::Fighter,
+            (-71_900.0, -39_300.0),
+            420.0,
+            (20.0, 180.0),
+            seed,
+        ),
+        "yasuj" => aloft(
+            Craft::Fighter,
+            (-43_300.0, -31_600.0),
+            520.0,
+            (112.0, 180.0),
+            seed,
+        ),
+        "dehdasht" => aloft(
+            Craft::Airliner,
+            (-43_700.0, -46_300.0),
+            420.0,
+            (42.0, 150.0),
+            seed,
+        ),
+        "lan-flight" => aloft(
+            Craft::Fighter,
+            (-71_000.0, -40_300.0),
+            520.0,
+            (45.0, 180.0),
+            seed,
+        ),
         "airport" => Session::launch(
             &Mission {
                 mode: Mode::Airliner,
@@ -277,7 +324,7 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
             (0.0, 1_500.0),
             seed,
         ),
-        "menu" | "touch-menu" => {
+        "menu" | "touch-menu" | "lan" | "touch-lan" => {
             let mut session = Session::preview(&Mission::default(), seed);
             fly(&mut session, |s| (s.time() < 4.0).then(Controls::default));
             return Ok(session);
@@ -303,10 +350,34 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
                 0.82,
             ));
         }
-        "tehran" | "damavand" => {
+        "tehran" | "damavand" | "bushehr" | "yasuj" | "dehdasht" => {
             fly(&mut session, |s| {
                 (s.time() < 1.5).then(|| hold(s, 0.0, 0.0, 0.6))
             });
+        }
+        "lan-flight" => {
+            fly(&mut session, |s| {
+                (s.time() < 1.5).then(|| hold(s, 0.0, 0.0, 0.6))
+            });
+            // Two made-up friends in formation.
+            let own = *session.world.player().state();
+            let friend = |craft, offset: DVec3| {
+                let mut state = session.state(false);
+                state.craft = craft;
+                state.flight.position = own.position + own.attitude * offset;
+                state
+            };
+            let states = [
+                (1, "شاهین", friend(Craft::Fighter, dvec3(38.0, 24.0, -3.0))),
+                (
+                    2,
+                    "سیمرغ",
+                    friend(Craft::Airliner, dvec3(170.0, -75.0, -14.0)),
+                ),
+            ];
+            for _ in 0..90 {
+                session.friends.follow(&states, FRAME);
+            }
         }
         "edge" => fly(&mut session, |s| (s.time() < 1.5).then(Controls::default)),
         "airport" => {

@@ -19,6 +19,8 @@ pub(crate) enum Page {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Choice {
     Start,
+    /// Play with friends on the same network.
+    Lan,
     Mode,
     Craft,
     Airport,
@@ -176,6 +178,7 @@ impl Screen {
         match self.page {
             Page::Main => {
                 items.push(plain("شروع پرواز", Choice::Start));
+                items.push(plain("بازی گروهی روی وای‌فای", Choice::Lan));
                 items.push(("نوع پرواز", mission.mode.name().to_owned(), Choice::Mode));
                 if mission.mode == Mode::Open {
                     let name = craft_name(mission.craft).to_owned();
@@ -185,12 +188,8 @@ impl Screen {
                     let name = mission.airport().name.to_owned();
                     items.push(("فرودگاه", name, Choice::Airport));
                 }
-                let origin = match (mission.airborne, mission.mode) {
-                    (false, _) => "باند فرودگاه",
-                    (true, Mode::Space) => "مدار زمین",
-                    (true, _) => "در آسمان",
-                };
-                items.push(("شروع از", origin.to_owned(), Choice::Origin));
+                let origin = mission.origin().to_owned();
+                items.push(("شروع از", origin, Choice::Origin));
                 if mission.mode == Mode::Combat {
                     items.push(("درجهٔ سختی", level, Choice::Difficulty));
                 }
@@ -414,6 +413,9 @@ mod tests {
         let choice = screen.update(accept, None, false, SIZE, &settings());
         assert_eq!(choice, Some((Choice::Start, 1)));
         assert_eq!(screen.update(down, None, false, SIZE, &settings()), None);
+        let choice = screen.update(accept, None, false, SIZE, &settings());
+        assert_eq!(choice, Some((Choice::Lan, 1)));
+        assert_eq!(screen.update(down, None, false, SIZE, &settings()), None);
         let left = Menu {
             left: true,
             ..Menu::default()
@@ -433,7 +435,8 @@ mod tests {
         let first = Screen::new(Page::Main).first_item(SIZE);
         assert!(first.x > SIZE.x / 2.0, "the menu reads from the right");
         assert_eq!(click(first), Some((Choice::Start, 1)));
-        assert_eq!(click(first + vec2(0.0, 66.0)), Some((Choice::Mode, 1)));
+        assert_eq!(click(first + vec2(0.0, 66.0)), Some((Choice::Lan, 1)));
+        assert_eq!(click(first + vec2(0.0, 132.0)), Some((Choice::Mode, 1)));
     }
 
     #[test]

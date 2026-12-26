@@ -13,13 +13,16 @@ mod assets;
 mod commands;
 mod compress;
 mod effects;
+mod friends;
 mod game;
 mod globe;
 mod gpu;
 mod hud;
 #[cfg(not(target_os = "ios"))]
 mod input;
+mod lan;
 mod landscape;
+mod lobby;
 mod menu;
 mod mission;
 mod overlay;

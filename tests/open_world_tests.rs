@@ -113,6 +113,52 @@ fn the_airliner_takes_off_from_every_airport() {
 }
 
 #[test]
+fn bushehr_yasuj_and_dehdasht_can_be_reached() {
+    let field = |name: &str| {
+        iran::AIRPORTS
+            .iter()
+            .find(|a| a.name.contains(name))
+            .expect("the airport exists")
+    };
+    for (city, from) in [("بوشهر", "بوشهر"), ("یاسوج", "یاسوج"), ("دهدشت", "یاسوج")]
+    {
+        let place = iran::LANDMARKS
+            .iter()
+            .find(|l| l.name.ends_with(city))
+            .expect("the city is a landmark");
+        let start = field(from);
+        // Fly a straight line from above the airport to the city.
+        let offset = DVec3::new(place.north - start.north, place.east - start.east, 0.0);
+        assert!(offset.length() < 25_000.0, "{city} is near {from}");
+        let course = offset.y.atan2(offset.x);
+        let state = flight_model::FlightState {
+            position: DVec3::new(start.north, start.east, -4_200.0),
+            velocity: offset.normalize() * 220.0,
+            attitude: attitude::from_heading_pitch_roll(course, 0.02, 0.0),
+            ..flight_model::FlightState::default()
+        };
+        let mut world = World::free_at(Craft::Fighter, state, 1);
+        let mut reached = false;
+        while world.time() < 150.0 && !reached {
+            let (_, pitch, roll) = attitude::to_heading_pitch_roll(world.player().state().attitude);
+            let controls = ControlInputs {
+                throttle: 0.6,
+                pitch: ((0.02 - pitch) * 3.0).clamp(-0.4, 0.6),
+                roll: (-roll * 2.0).clamp(-0.5, 0.5),
+                ..ControlInputs::default()
+            };
+            world.step(&input(controls), STEP);
+            assert!(world.player().is_alive(), "{city}: lost on the way");
+            reached = world
+                .drain_events()
+                .into_iter()
+                .any(|event| matches!(event, Event::Landmark { name } if name == place.name));
+        }
+        assert!(reached, "{city} was not reached from {from}");
+    }
+}
+
+#[test]
 fn the_airliner_handles_like_a_heavy_aircraft() {
     let mut world = World::free_airborne(Craft::Airliner, &iran::AIRPORTS[2], 1);
     let mut top = 0.0_f64;

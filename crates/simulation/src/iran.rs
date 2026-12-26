@@ -188,7 +188,7 @@ const fn airport(
 }
 
 /// Airports on the Iran map; Mehrabad is the first.
-pub static AIRPORTS: [Airport; 10] = [
+pub static AIRPORTS: [Airport; 11] = [
     airport("مهرآباد تهران", "۲۹", 51_610.0, -33_070.0, 290.0),
     airport("امام خمینی", "۲۹", 43_640.0, -36_750.0, 290.0),
     airport("اصفهان", "۲۶", -8_500.0, -23_160.0, 260.0),
@@ -199,6 +199,7 @@ pub static AIRPORTS: [Airport; 10] = [
     airport("پایگاه بوشهر", "۳۱", -72_400.0, -39_900.0, 310.0),
     airport("بندرعباس", "۲۱", -97_140.0, 48_300.0, 210.0),
     airport("کیش", "۰۹", -111_150.0, 10_160.0, 90.0),
+    airport("یاسوج", "۱۷", -42_600.0, -24_600.0, 170.0),
 ];
 
 /// The airbase of the training island.
@@ -285,7 +286,7 @@ const fn city(name: &'static str, at: (f64, f64), half: (f64, f64), towers: f64)
 }
 
 /// Cities; Tehran is the first.
-pub static CITIES: [City; 8] = [
+pub static CITIES: [City; 11] = [
     city("تهران", (52_700.0, -30_700.0), (4_600.0, 7_400.0), 1.0),
     city("کرج", (55_600.0, -42_600.0), (1_900.0, 2_700.0), 0.35),
     city("قم", (26_500.0, -41_310.0), (1_900.0, 2_000.0), 0.15),
@@ -294,6 +295,9 @@ pub static CITIES: [City; 8] = [
     city("مشهد", (71_200.0, 88_000.0), (2_300.0, 2_800.0), 0.5),
     city("تبریز", (97_600.0, -106_000.0), (1_900.0, 2_600.0), 0.35),
     city("بندرعباس", (-95_600.0, 45_300.0), (1_300.0, 2_100.0), 0.2),
+    city("بوشهر", (-69_400.0, -38_500.0), (1_500.0, 1_500.0), 0.2),
+    city("یاسوج", (-44_550.0, -29_350.0), (1_000.0, 1_100.0), 0.12),
+    city("دهدشت", (-42_300.0, -44_950.0), (1_000.0, 1_200.0), 0.05),
 ];
 
 /// Weight of the built-up area at a position: 1 inside a city, 0 far away.
@@ -339,13 +343,16 @@ pub static AZADI: Landmark = landmark("برج آزادی", 53_350.0, -33_050.0);
 /// Milad Tower.
 pub static MILAD: Landmark = landmark("برج میلاد", 54_250.0, -31_280.0);
 /// Mountains, buildings and seas to visit.
-pub static LANDMARKS: [Landmark; 6] = [
+pub static LANDMARKS: [Landmark; 9] = [
     AZADI,
     MILAD,
     landmark("قلهٔ دماوند", 58_780.0, -15_790.0),
     landmark("دریای خزر", 92_000.0, -30_000.0),
     landmark("تخت جمشید", -55_770.0, -6_950.0),
     landmark("تنگهٔ هرمز", -107_390.0, 49_980.0),
+    landmark("شهر بوشهر", -69_400.0, -38_500.0),
+    landmark("شهر یاسوج", -44_550.0, -29_350.0),
+    landmark("شهر دهدشت", -42_300.0, -44_950.0),
 ];
 
 #[cfg(test)]

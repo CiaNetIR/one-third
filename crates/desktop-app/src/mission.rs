@@ -99,6 +99,37 @@ impl Mission {
         AIRPORTS.get(self.airport).unwrap_or(&ISLAND)
     }
 
+    /// Where the flight begins, in words.
+    pub(crate) fn origin(&self) -> &'static str {
+        match (self.airborne, self.mode) {
+            (false, _) => "باند فرودگاه",
+            (true, Mode::Space) => "مدار زمین",
+            (true, _) => "در آسمان",
+        }
+    }
+
+    /// The choices for a packet of a network game.
+    pub(crate) fn to_bytes(self) -> [u8; 4] {
+        let place = |found: Option<usize>| found.unwrap_or(0) as u8;
+        [
+            place(Mode::ALL.iter().position(|mode| *mode == self.mode)),
+            place(Craft::ALL.iter().position(|craft| *craft == self.craft)),
+            self.airport as u8,
+            u8::from(self.airborne),
+        ]
+    }
+
+    /// Reads the choices, unless one of them does not exist here.
+    pub(crate) fn from_bytes([mode, craft, airport, airborne]: [u8; 4]) -> Option<Self> {
+        let airport = usize::from(airport);
+        (airport <= AIRPORTS.len()).then_some(Self {
+            mode: *Mode::ALL.get(usize::from(mode))?,
+            craft: *Craft::ALL.get(usize::from(craft))?,
+            airport,
+            airborne: airborne != 0,
+        })
+    }
+
     /// Whether the flight begins next to the space station.
     pub(crate) fn in_orbit(&self) -> bool {
         self.airborne && self.mode == Mode::Space

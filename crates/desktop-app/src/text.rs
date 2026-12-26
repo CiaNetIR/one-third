@@ -269,10 +269,18 @@ fn visual_runs(text: &str) -> Vec<(&str, bool)> {
     out
 }
 
+/// First character of a word whose digits stay Latin.
+pub(crate) const VERBATIM: char = '\u{200E}';
+
 /// Writes numbers with Persian digits, except in words with Latin letters.
 pub(crate) fn persian_digits(text: &str) -> String {
     let mut out = String::with_capacity(text.len() * 2);
     for word in text.split_inclusive(' ') {
+        // Addresses keep Latin digits, because people type them that way.
+        if let Some(address) = word.strip_prefix(VERBATIM) {
+            out.push_str(address);
+            continue;
+        }
         if word.contains(|c: char| c.is_ascii_alphabetic()) {
             out.push_str(word);
             continue;

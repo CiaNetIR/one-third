@@ -74,8 +74,8 @@ jobs:
       matrix:
         include:
           # The older Ubuntu keeps the binary usable with glibc 2.35.
-          - { name: linux-x64, os: ubuntu-22.04, exe: air-dominion }
-          - { name: windows-x64, os: windows-latest, exe: air-dominion.exe }
+          - { name: linux-x64, os: ubuntu-22.04, exe: air-dominion, file: linux-x64 }
+          - { name: windows-x64, os: windows-latest, exe: air-dominion.exe, file: windows-x64.exe }
     defaults:
       run:
         shell: bash
@@ -97,20 +97,18 @@ jobs:
         with:
           name: models
           path: assets/models
-      - name: Assemble the package
+      - name: Pack the program and its models into one file
         run: |
-          folder="air-dominion-${{ matrix.name }}"
-          mkdir -p "$folder/assets/models" dist
-          cp "target/release/${{ matrix.exe }}" LICENSE README.md "$folder/"
-          cp assets/models/*.gltf "$folder/assets/models/"
-      - name: Pack
-        run: |
-          folder="air-dominion-${{ matrix.name }}"
-          if [ "$RUNNER_OS" = Windows ]; then
-            7z a -tzip "dist/$folder.zip" "$folder"
-          else
-            tar -czf "dist/$folder.tar.gz" "$folder"
-          fi
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          file="AirDominion-v$version-${{ matrix.file }}"
+          mkdir -p beside/assets/models dist
+          cp "target/release/${{ matrix.exe }}" beside/
+          cp assets/models/*.gltf beside/assets/models/
+          "./beside/${{ matrix.exe }}" --pack "dist/$file"
+          chmod +x "dist/$file"
+          ls -l dist
+          # The program alone has about 13 MB; the models must be inside.
+          [ "$(wc -c < "dist/$file")" -gt 50000000 ]
       - uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.name }}
@@ -128,8 +126,8 @@ jobs:
       matrix:
         include:
           # Not Ubuntu 22.04: the software Vulkan driver there (LLVM 15) hangs.
-          - { name: linux-x64, os: ubuntu-latest, exe: air-dominion }
-          - { name: windows-x64, os: windows-latest, exe: air-dominion.exe }
+          - { name: linux-x64, os: ubuntu-latest }
+          - { name: windows-x64, os: windows-latest }
     defaults:
       run:
         shell: bash
@@ -140,19 +138,18 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: package-${{ matrix.name }}
-      - name: Unpack
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            7z x "air-dominion-${{ matrix.name }}.zip"
-          else
-            tar -xzf "air-dominion-${{ matrix.name }}.tar.gz"
-          fi
-      - name: Render pictures with the packaged game
+          path: single
+      - name: Render pictures with the single file
         run: |
           mkdir pictures
-          cd "air-dominion-${{ matrix.name }}"
-          for scene in takeoff cockpit combat; do
-            timeout 480 "./${{ matrix.exe }}" --screenshot "../pictures/$scene-${{ matrix.name }}.png" --scene "$scene" --size 1280x720
+          cd single
+          # This job has no source tree, so the models can only come from the file.
+          [ "$(ls | wc -l)" -eq 1 ]
+          game=$(ls)
+          # Artifacts lose the permission to run.
+          chmod +x "$game"
+          for scene in takeoff cockpit combat lan yasuj; do
+            timeout 480 "./$game" --screenshot "../pictures/$scene-${{ matrix.name }}.png" --scene "$scene" --size 1280x720
             test -s "../pictures/$scene-${{ matrix.name }}.png"
           done
       - name: Show the game log
@@ -188,14 +185,19 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match the workspace version $version" >&2
             exit 1
           fi
-          (cd dist && sha256sum -- *.zip *.tar.gz > SHA256SUMS)
+          linux="AirDominion-$version-linux-x64"
+          windows="AirDominion-$version-windows-x64.exe"
+          (cd dist && sha256sum -- "$linux" "$windows" > SHA256SUMS && sha256sum --check SHA256SUMS)
           cat > notes.md <<'NOTES'
-          Native test build for Windows and Linux.
+          Each download is one file that contains the whole game. There is nothing to unpack or install.
 
-          - **Windows 10 or 11, 64-bit:** unpack `air-dominion-windows-x64.zip` and run `air-dominion.exe`. The program is not signed, so SmartScreen may ask first: choose **More info**, then **Run anyway**.
-          - **Linux, 64-bit, glibc 2.35 or newer:** unpack `air-dominion-linux-x64.tar.gz` and run `./air-dominion`. It needs a Vulkan driver.
+          - **Windows 10 or 11, 64-bit:** run `AirDominion-VERSION-windows-x64.exe`. The program is not signed, so SmartScreen may ask first: choose **More info**, then **Run anyway**.
+          - **Linux Mint 22, Ubuntu 22.04 or newer, 64-bit:** run `chmod +x AirDominion-VERSION-linux-x64` once, or allow it to run in the file's properties. Then start it. It needs glibc 2.35 and a Vulkan driver.
 
-          Keep the `assets` folder next to the program. The game writes `air-dominion.log` to the folder for temporary files.
+          **Play together:** choose **بازی گروهی روی وای‌فای** in the menu on every device in the same Wi-Fi. One player hosts, the others pick the room or enter its address. If Windows asks, allow the game on private networks. The host needs UDP port 47890, and 47891 helps others to find the room.
+
+          `SHA256SUMS` has the checksums. The game writes `air-dominion.log` to the folder for temporary files.
           NOTES
+          sed -i "s/VERSION/$version/g" notes.md
           # An existing release is never overwritten; raise the version instead.
-          gh release create "$version" dist/* --target "$GITHUB_SHA" --title "AIR DOMINION $version" --notes-file notes.md --generate-notes
+          gh release create "$version" "dist/$linux" "dist/$windows" dist/SHA256SUMS --target "$GITHUB_SHA" --title "AIR DOMINION $version" --notes-file notes.md --generate-notes

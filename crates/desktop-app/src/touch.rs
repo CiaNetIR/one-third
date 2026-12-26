@@ -13,6 +13,7 @@ use glam::{Vec2, vec2};
 use crate::commands::{Controls, Menu};
 use crate::game::Session;
 use crate::gpu::{open_device, plain_format, scaled};
+use crate::lobby::{Lobby, Outcome};
 use crate::menu::{Choice, Page, Screen, Settings};
 use crate::mission::Mission;
 use crate::overlay::{AMBER, Align, Canvas, Color, GREEN, Margins, RED, WHITE};
@@ -388,6 +389,7 @@ impl Pads {
 pub(crate) struct Flow {
     pub(crate) session: Session,
     pub(crate) menu: Option<Screen>,
+    lobby: Lobby,
     settings: Settings,
     pads: Pads,
     /// Point of a new touch while a menu is open.
@@ -403,6 +405,7 @@ impl Flow {
         let mut flow = Self {
             session: Session::preview(&Mission::default(), seed),
             menu: None,
+            lobby: Lobby::new(),
             settings: Settings {
                 difficulty: 0,
                 scale: 0.75,
@@ -414,8 +417,16 @@ impl Flow {
             missions: 0,
             seed,
         };
+        flow.lobby.set_touch(flow.pads.margins());
         flow.open(Page::Main);
         flow
+    }
+
+    /// Shows the multiplayer screen, for screenshots.
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn show_lobby(&mut self, mut lobby: Lobby) {
+        lobby.set_touch(self.pads.margins());
+        self.lobby = lobby;
     }
 
     fn open(&mut self, page: Page) {
@@ -431,6 +442,7 @@ impl Flow {
         self.pads.throttle = throttle;
         self.size = vec2(size.0 as f32, size.1 as f32);
         self.session.touch = Some(self.pads.margins());
+        self.lobby.set_touch(self.pads.margins());
         if let Some(screen) = self.menu {
             self.menu = Some(screen.with_touch(self.pads.margins()));
         }
@@ -449,8 +461,7 @@ impl Flow {
     fn start(&mut self) {
         self.missions += 1;
         let seed = self.seed.wrapping_add(self.missions * 101);
-        let difficulty = self.settings.difficulty();
-        let session = Session::launch(&self.settings.mission, seed, difficulty);
+        let session = self.lobby.launch(&self.settings, seed);
         let throttle = session.first_throttle() as f32;
         self.play(session, throttle);
     }
@@ -458,9 +469,11 @@ impl Flow {
     fn choose(&mut self, choice: Choice, by: i32) {
         match choice {
             Choice::Start => self.start(),
+            Choice::Lan => self.lobby.enter(),
             Choice::Resume => self.menu = None,
             // An app on a phone does not close itself.
             Choice::ToMain | Choice::Quit => {
+                self.lobby.leave();
                 self.session = Session::preview(&self.settings.mission, self.seed);
                 self.open(Page::Main);
             }
@@ -489,8 +502,20 @@ impl Flow {
 
     /// Advances menus and the mission by one frame.
     pub(crate) fn update(&mut self, dt: f64, synth: &mut Synth) {
-        if let (Some(mut screen), Some(tap)) = (self.menu, self.tap.take()) {
-            let none = Menu::default();
+        self.lobby.poll();
+        let none = Menu::default();
+        if self.lobby.open {
+            let tap = self.tap.take();
+            let pointer = (tap, tap.is_some());
+            let settings = &mut self.settings;
+            match self.lobby.update(none, "", pointer, self.size, settings) {
+                Some(Outcome::Fly) => self.start(),
+                Some(Outcome::Close | Outcome::Preview) => {
+                    self.session = Session::preview(&self.settings.mission, self.seed);
+                }
+                None => {}
+            }
+        } else if let (Some(mut screen), Some(tap)) = (self.menu, self.tap.take()) {
             let choice = screen.update(none, Some(tap), true, self.size, &self.settings);
             self.menu = Some(screen);
             if let Some((choice, by)) = choice {
@@ -501,6 +526,7 @@ impl Flow {
         }
         if matches!(self.menu, Some(screen) if screen.page == Page::Pause) {
             synth.set(SynthInput::default());
+            self.lobby.exchange(&mut self.session, true, dt);
             return;
         }
         let controls = if self.menu.is_none() {
@@ -509,6 +535,7 @@ impl Flow {
             Controls::default()
         };
         self.session.update(&controls, dt, synth);
+        self.lobby.exchange(&mut self.session, false, dt);
         if self.menu.is_none() && self.session.is_over() {
             self.open(Page::Over(self.session.result()));
         }
@@ -518,6 +545,7 @@ impl Flow {
     pub(crate) fn frame(&self, size: (u32, u32)) -> crate::render::Frame {
         let mut frame = self.session.frame(size, self.menu.is_none());
         match &self.menu {
+            _ if self.lobby.open => self.lobby.draw(&mut frame.overlay, size, &self.settings),
             Some(screen) => screen.draw(&mut frame.overlay, size, &self.settings),
             None => self.pads.draw(&mut frame.overlay, size.1, &self.session),
         }

@@ -16,6 +16,7 @@ Usage: air-dominion [options]
   --screenshot <file>    render one picture without a window and exit
   --scene <name>         scene for --screenshot: loading, menu, tehran, alborz,
                          airliner, airport, space, station, reentry, gulf,
+                         bushehr, yasuj, dehdasht, lan, lan-flight, touch-lan,
                          runway, takeoff, afterburner, combat, vapour, cockpit,
                          airbase, forest, coast, touch, touch-cockpit,
                          touch-menu, touch-loading

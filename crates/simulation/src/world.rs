@@ -342,6 +342,18 @@ impl World {
         world
     }
 
+    /// Moves the start of the player forwards and to the right, in metres, so
+    /// that friends do not start inside each other.
+    pub fn shift_start(&mut self, ahead: f64, right: f64) {
+        let state = *self.player().state();
+        let (sin, cos) = attitude::to_heading_pitch_roll(state.attitude).0.sin_cos();
+        let offset = DVec3::new(ahead * cos - right * sin, ahead * sin + right * cos, 0.0);
+        self.jets[0].relocate(FlightState {
+            position: state.position + offset,
+            ..state
+        });
+    }
+
     /// Whether this is a flight without enemies.
     pub fn is_peaceful(&self) -> bool {
         self.stage == Stage::Free || (self.wave == 0 && matches!(self.stage, Stage::GameOver(_)))
