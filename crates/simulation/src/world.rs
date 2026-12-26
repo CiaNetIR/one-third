@@ -7,7 +7,8 @@ use combat::{
 use flight_model::{ControlInputs, EntityId, FlightState, atmosphere, attitude};
 use glam::DVec3;
 
-use crate::{Jet, JetStatus, Loadout, STRUCTURE, Team, terrain};
+use crate::iran::{self, Airport};
+use crate::{Craft, Jet, JetStatus, STRUCTURE, Team, city, space, terrain};
 
 const PLAYER: EntityId = EntityId(0);
 /// Hit sphere of an aircraft for gun rounds, in metres.
@@ -59,6 +60,8 @@ pub struct PlayerInput {
 /// Mission progress.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Stage {
+    /// Peaceful flight: nobody attacks and nothing is scored.
+    Free,
     /// On the runway or climbing out; the first wave waits for the player.
     Scramble,
     /// Bandits are in the air.
@@ -176,6 +179,18 @@ pub enum Event {
     },
     /// The player's aircraft was rearmed and refuelled on the runway.
     Serviced,
+    /// The player docked with the space station.
+    Docked,
+    /// The player crossed the edge of space.
+    Space {
+        /// Whether the crossing was upwards.
+        leaving: bool,
+    },
+    /// The player reached a landmark for the first time.
+    Landmark {
+        /// Its name in Persian.
+        name: &'static str,
+    },
     /// A new wave arrived.
     Wave {
         /// Wave number, starting at 1.
@@ -229,6 +244,8 @@ pub struct World {
     next_id: u32,
     rounds_fired: u32,
     parked: f64,
+    docked: bool,
+    visited: u32,
     rng: Rng,
 }
 
@@ -257,6 +274,8 @@ impl World {
             next_id: 1,
             rounds_fired: 0,
             parked: 0.0,
+            docked: false,
+            visited: 0,
             rng: Rng::new(seed ^ 0xA5A5),
         };
         world.spawn_wave();
@@ -267,9 +286,70 @@ impl World {
     ///
     /// The first wave arrives once the player has climbed out.
     pub fn scramble(seed: u32, difficulty: f64) -> Self {
-        let mut world = Self::with_player(Jet::parked(PLAYER, Team::Blue, seed), seed);
+        Self::scramble_from(&iran::ISLAND, seed, difficulty)
+    }
+
+    /// Like [`Self::scramble`], from any airport.
+    pub fn scramble_from(airport: &Airport, seed: u32, difficulty: f64) -> Self {
+        let player = Jet::parked(Craft::Fighter, PLAYER, airport, seed);
+        let mut world = Self::with_player(player, seed);
         world.difficulty = difficulty.clamp(0.0, 1.0);
         world
+    }
+
+    /// Starts a mission in the air above an airport, against the first wave.
+    pub fn intercept(airport: &Airport, seed: u32, difficulty: f64) -> Self {
+        let state = airborne(airport, 2_600.0, 250.0);
+        let mut world = Self::with_player(Jet::new(PLAYER, Team::Blue, state, 0.9, seed), seed);
+        world.difficulty = difficulty.clamp(0.0, 1.0);
+        world.stage = Stage::Fighting;
+        world.spawn_wave();
+        world
+    }
+
+    /// Starts a peaceful flight from a runway. No enemy ever appears in it.
+    pub fn free(craft: Craft, airport: &Airport, seed: u32) -> Self {
+        let mut world = Self::with_player(Jet::parked(craft, PLAYER, airport, seed), seed);
+        world.stage = Stage::Free;
+        world
+    }
+
+    /// Starts a peaceful flight in the air above an airport.
+    pub fn free_airborne(craft: Craft, airport: &Airport, seed: u32) -> Self {
+        let speed = if craft == Craft::Airliner {
+            170.0
+        } else {
+            220.0
+        };
+        Self::free_at(craft, airborne(airport, 1_300.0, speed), seed)
+    }
+
+    /// Starts a peaceful flight in orbit, in sight of the space station.
+    pub fn orbit(seed: u32) -> Self {
+        let state = FlightState {
+            position: space::STATION + DVec3::new(-900.0, 60.0, 25.0),
+            velocity: DVec3::X * 20.0,
+            ..FlightState::default()
+        };
+        Self::free_at(Craft::Spacecraft, state, seed)
+    }
+
+    /// Starts a peaceful flight in any state.
+    pub fn free_at(craft: Craft, state: FlightState, seed: u32) -> Self {
+        let player = Jet::of_type(craft, PLAYER, Team::Blue, state, 0.9, seed);
+        let mut world = Self::with_player(player, seed);
+        world.stage = Stage::Free;
+        world
+    }
+
+    /// Whether this is a flight without enemies.
+    pub fn is_peaceful(&self) -> bool {
+        self.stage == Stage::Free || (self.wave == 0 && matches!(self.stage, Stage::GameOver(_)))
+    }
+
+    /// Whether the player's ship hangs in the clamps of the space station.
+    pub fn is_docked(&self) -> bool {
+        self.docked
     }
 
     /// Starts a quiet world around an existing aircraft, which must have id 0.
@@ -393,11 +473,14 @@ impl World {
         let state = player.state();
         let mut bits = 0;
         let landing =
-            player.gear.is_down() && terrain::airbase::contains(state.position.x, state.position.y);
+            player.gear.is_down() && terrain::on_airfield(state.position.x, state.position.y);
         if player.on_ground() {
             return bits;
         }
-        if player.air.angle_of_attack > 0.40 && player.air.true_airspeed < 150.0 {
+        if player.air.angle_of_attack > 0.89 * player.craft.airframe().max_angle_of_attack
+            && player.air.true_airspeed < 150.0
+            && space::authority(&player.air) < 0.5
+        {
             bits |= warning::STALL;
         }
         if clearance(state, 4.5) < 40.0 && !landing && player.gear.extension() < 0.5 {
@@ -406,7 +489,7 @@ impl World {
         if player.fuel.remaining() < 0.15 * player.fuel.capacity() {
             bits |= warning::LOW_FUEL;
         }
-        if state.position.truncate().length() > terrain::WORLD_RADIUS * 1.15 {
+        if !terrain::in_bounds(state.position.x, state.position.y) {
             bits |= warning::BOUNDARY;
         }
         if player.gear.extension() < 0.5
@@ -517,10 +600,12 @@ impl World {
                 };
                 jet.lock.reset();
             }
+            // Weapons stay safe in a peaceful sky.
+            let armed = self.stage != Stage::Free;
             PilotCommands {
                 controls: input.controls,
-                fire_gun: input.fire_gun,
-                fire_missile: input.fire_missile,
+                fire_gun: input.fire_gun && armed,
+                fire_missile: input.fire_missile && armed,
                 countermeasure: input.flares,
             }
         } else {
@@ -557,8 +642,10 @@ impl World {
 
         if index == 0 {
             self.ground_events(was_on_ground, gear_command, dt);
+            self.travel_events();
         }
-        if self.jets[index].struck_ground() {
+        let p = self.jets[index].state().position;
+        if self.jets[index].struck_ground() || city::is_inside(p.x, p.y, -p.z) {
             let id = self.jets[index].id;
             self.kill(index, id, HitKind::Ground);
         }
@@ -589,16 +676,68 @@ impl World {
         }
         let stopped = jet.on_ground() && state.velocity.length() < 1.5;
         self.parked = if stopped { self.parked + dt } else { 0.0 };
+        let loadout = jet.craft.loadout();
         let used = jet.structure < STRUCTURE
-            || jet.gun.remaining() < Loadout::PLAYER.rounds
-            || jet.infrared < Loadout::PLAYER.infrared
-            || jet.radar < Loadout::PLAYER.radar;
+            || jet.gun.remaining() < loadout.rounds
+            || jet.infrared < loadout.infrared
+            || jet.radar < loadout.radar
+            || (self.stage == Stage::Free && jet.fuel.remaining() < 0.9 * jet.fuel.capacity());
         if self.parked > SERVICE_TIME && used {
             jet.service(STRUCTURE);
-            jet.gun
-                .reload(Loadout::PLAYER.rounds, Loadout::PLAYER.rounds);
+            jet.gun.reload(loadout.rounds, loadout.rounds);
             self.parked = 0.0;
             self.events.push(Event::Serviced);
+        }
+    }
+
+    /// Handles the edge of space, the station and landmarks.
+    fn travel_events(&mut self) {
+        if self.stage != Stage::Free {
+            return;
+        }
+        let jet = &mut self.jets[0];
+        let (before, state) = (jet.previous, *jet.state());
+        let (low, high) = (before.altitude(), state.altitude());
+        if (low < space::EDGE) != (high < space::EDGE) {
+            self.events.push(Event::Space {
+                leaving: high > low,
+            });
+        }
+        let offset = state.position - space::STATION;
+        if jet.craft == Craft::Spacecraft && offset.length() < 200.0 {
+            let port = offset - space::PORT;
+            // The nose is what meets the port, eight metres ahead of the seat.
+            let gap = (port + state.attitude * DVec3::X * 8.0).length();
+            let slow = state.velocity.length() < space::CAPTURE_SPEED;
+            let leaves = jet.controls.throttle > 0.15 || jet.controls.airbrake > 0.5;
+            if self.docked {
+                if leaves {
+                    // Springs push the ship away from the port.
+                    jet.set_velocity(DVec3::X * -3.0);
+                    self.docked = false;
+                } else {
+                    let aim = DVec3::X * -8.0 - port;
+                    jet.set_velocity((aim * 0.8).clamp_length_max(1.5));
+                }
+            } else if gap < space::CAPTURE && slow && !leaves && port.x < 0.0 {
+                self.docked = true;
+                jet.service(STRUCTURE);
+                self.events.push(Event::Docked);
+            } else if offset.length() < 17.0 {
+                // The hull of the station is padded; ships bounce off gently.
+                let out = offset.normalize_or(DVec3::NEG_X);
+                let speed = state.velocity.dot(out);
+                if speed < 0.0 {
+                    jet.set_velocity((state.velocity - out * speed * 1.4).clamp_length_max(12.0));
+                }
+            }
+        }
+        for (index, place) in iran::LANDMARKS.iter().enumerate() {
+            let near = (state.position.x - place.north).hypot(state.position.y - place.east);
+            if near < 3_000.0 && high < 12_000.0 && self.visited & (1 << index) == 0 {
+                self.visited |= 1 << index;
+                self.events.push(Event::Landmark { name: place.name });
+            }
         }
     }
 
@@ -927,6 +1066,7 @@ impl World {
 
     fn step_stage(&mut self, dt: f64) {
         self.stage = match self.stage {
+            Stage::Free => Stage::Free,
             Stage::Scramble if self.player().height() > SCRAMBLE_HEIGHT => {
                 self.spawn_wave();
                 Stage::Fighting
@@ -956,9 +1096,10 @@ impl World {
         let skill = (0.2 + 0.45 * self.difficulty + 0.07 * f64::from(self.wave)).min(1.0);
         // Arrive ahead of the player, but inside the map.
         let ahead = DVec3::new(own.forward().x, own.forward().y, 0.0).normalize_or(DVec3::X);
-        let outside = own.position.truncate().length() > terrain::WORLD_RADIUS * 0.6;
-        let axis = if outside {
-            -DVec3::new(own.position.x, own.position.y, 0.0).normalize_or(DVec3::X)
+        let (centre, radius) = terrain::map_centre(own.position.x);
+        let offset = own.position.with_z(0.0) - DVec3::X * centre;
+        let axis = if offset.length() > radius * 0.6 {
+            -offset.normalize_or(DVec3::X)
         } else {
             ahead
         };
@@ -987,6 +1128,19 @@ impl World {
 
     /// Muzzle speed of the gun, exposed for display code.
     pub const MUZZLE_SPEED: f64 = RotaryCannon::MUZZLE_SPEED;
+}
+
+/// State of an aircraft over an airport, along the runway.
+fn airborne(airport: &Airport, height: f64, speed: f64) -> FlightState {
+    let (north, east) = airport.world(-2_500.0, 0.0);
+    let heading = airport.heading.to_radians();
+    let attitude = attitude::from_heading_pitch_roll(heading, 0.03, 0.0);
+    FlightState {
+        position: DVec3::new(north, east, -(airport.elevation() + height)),
+        velocity: DVec3::new(heading.cos(), heading.sin(), 0.0) * speed,
+        attitude,
+        ..FlightState::default()
+    }
 }
 
 /// Lowest height above the surface along the current velocity vector.

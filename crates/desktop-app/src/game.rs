@@ -7,12 +7,14 @@ use flight_model::{ControlInputs, EntityId, FIXED_TIMESTEP, STANDARD_GRAVITY, co
 use glam::{DVec3, EulerRot, Quat, Vec3, dvec3, vec3};
 use renderer::{attitude_to_render, world_to_render};
 use simulation::{
-    Event, HitKind, Jet, JetStatus, PlayerInput, RadarWarning, Stage, Team, World, terrain,
+    Craft, Event, HitKind, Jet, JetStatus, PlayerInput, RadarWarning, Stage, Team, World, iran,
+    space, terrain,
 };
 
 use crate::commands::Controls;
 use crate::effects::{self, Effects, Trail};
 use crate::hud;
+use crate::mission::Mission;
 use crate::overlay::{AMBER, Canvas, Color, GREEN, Margins, RED, WHITE};
 use crate::render::{Draw, Eye, Flash, Frame, Jetstream, ModelId, Motion, along};
 
@@ -33,8 +35,68 @@ pub(crate) enum View {
 pub(crate) enum Start {
     Runway,
     Air,
-    /// A computer pilot flies, behind the menu.
+    /// Behind the menu: nobody flies, or a computer pilot.
     Demo,
+}
+
+/// Measures of an aircraft type, in the frame of its model.
+struct Look {
+    model: ModelId,
+    /// Pilot's eye; only the fighter has a modelled cockpit.
+    eye: Vec3,
+    /// Height and distance of the chase camera.
+    chase: (f32, f32),
+    /// Distance of the orbit camera.
+    orbit: f32,
+    /// Right wing tip.
+    tip: Vec3,
+    /// Contact point of the right main wheel.
+    wheel: Vec3,
+    /// Exit of the right nozzle and its radius.
+    nozzle: (Vec3, f32),
+}
+
+const FIGHTER: Look = Look {
+    model: ModelId::Player,
+    eye: PILOT_EYE,
+    chase: (3.6, 17.5),
+    orbit: 18.5,
+    tip: vec3(6.3, -0.05, 4.2),
+    wheel: vec3(1.85, -2.4, 0.85),
+    nozzle: (vec3(0.95, 0.06, 9.0), 0.52),
+};
+const BANDIT: Look = Look {
+    model: ModelId::Bandit,
+    tip: vec3(6.9, -0.05, 4.2),
+    nozzle: (vec3(1.2, -0.1, 9.85), 0.48),
+    ..FIGHTER
+};
+const AIRLINER: Look = Look {
+    model: ModelId::Airliner,
+    eye: vec3(0.0, 1.3, -15.6),
+    chase: (8.5, 47.0),
+    orbit: 44.0,
+    tip: vec3(17.0, 0.7, 6.4),
+    wheel: vec3(3.8, -3.6, 1.2),
+    nozzle: (vec3(5.75, -1.75, 1.4), 0.55),
+};
+const SPACECRAFT: Look = Look {
+    model: ModelId::Spacecraft,
+    eye: vec3(0.0, 0.9, -7.4),
+    chase: (4.2, 24.0),
+    orbit: 23.0,
+    tip: vec3(7.4, -0.5, 6.0),
+    wheel: vec3(2.3, -2.9, 1.1),
+    nozzle: (vec3(0.95, 0.12, 8.0), 0.60),
+};
+
+fn look(jet: &Jet) -> &'static Look {
+    match (jet.craft, jet.team) {
+        (Craft::Airliner, _) => &AIRLINER,
+        (Craft::Spacecraft, _) => &SPACECRAFT,
+        (_, Team::Blue) => &FIGHTER,
+        _ => &BANDIT,
+    }
 }
 
 /// Line of text that fades out.
@@ -91,6 +153,38 @@ impl Session {
         Self::with_world(world, start)
     }
 
+    /// Starts the flight that the player chose in the menu.
+    pub(crate) fn launch(mission: &Mission, seed: u32, difficulty: f64) -> Self {
+        let start = if mission.airborne {
+            Start::Air
+        } else {
+            Start::Runway
+        };
+        Self::with_world(mission.world(seed, difficulty), start)
+    }
+
+    /// Shows the chosen aircraft at the chosen place, behind the menu.
+    pub(crate) fn preview(mission: &Mission, seed: u32) -> Self {
+        let world = if mission.in_orbit() {
+            World::orbit(seed)
+        } else {
+            World::free(mission.craft(), mission.airport(), seed)
+        };
+        let gear = !mission.in_orbit();
+        let mut session = Self::with_world(world, Start::Demo);
+        session.gear_down = gear;
+        session
+    }
+
+    /// Lever position at the start.
+    pub(crate) fn first_throttle(&self) -> f64 {
+        let orbit = self.world.player().state().altitude() > space::EDGE;
+        match self.start {
+            Start::Air if !orbit => 0.8,
+            _ => 0.0,
+        }
+    }
+
     /// Wraps an existing world.
     pub(crate) fn with_world(world: World, start: Start) -> Self {
         let state = *world.player().state();
@@ -125,7 +219,9 @@ impl Session {
             time: 0.0,
         };
         if start == Start::Runway {
-            session.say("READY ON RUNWAY 36", GREEN);
+            let airport = iran::nearest_airport(state.position.x, state.position.y);
+            let text = format!("{} • باند {}", airport.name, airport.runway);
+            session.say(&text, GREEN);
         }
         session
     }
@@ -264,13 +360,18 @@ impl Session {
                 let drift = self.velocity_of(shooter);
                 self.effects.launch(world_to_render(position), drift);
                 if shooter == me {
-                    self.say(if radar { "FOX THREE" } else { "FOX TWO" }, GREEN);
+                    let text = if radar {
+                        "موشک راداری شلیک شد"
+                    } else {
+                        "موشک حرارتی شلیک شد"
+                    };
+                    self.say(text, GREEN);
                 }
             }
             Event::Flare { position, .. } => play(Shot::Flare, position, 0.6),
             Event::Decoyed { target, .. } => {
                 if target == me {
-                    self.say("MISSILE DECOYED", GREEN);
+                    self.say("موشک فریب خورد", GREEN);
                 }
             }
             Event::Kill {
@@ -280,13 +381,13 @@ impl Session {
                 ..
             } => {
                 if victim == me {
-                    self.say("AIRCRAFT LOST", RED);
+                    self.say("هواپیما از دست رفت", RED);
                 } else if shooter == me {
                     synth.play(Shot::Beep, 0.6, 0.0, 0.0);
                     let how = match kind {
-                        HitKind::Gun => "GUN KILL",
-                        HitKind::Missile => "MISSILE KILL",
-                        HitKind::Ground => "TERRAIN KILL",
+                        HitKind::Gun => "سرنگونی با مسلسل",
+                        HitKind::Missile => "سرنگونی با موشک",
+                        HitKind::Ground => "دشمن به زمین خورد",
                     };
                     self.say(how, WHITE);
                 }
@@ -299,14 +400,33 @@ impl Session {
                 self.shake = (self.shake + 0.12 * sink_rate as f32).min(1.0);
                 let (at, rotation) = self.pose(self.world.player());
                 let drift = self.velocity_of(me);
-                for side in [-1.85, 1.85] {
-                    let wheel = at + (rotation * vec3(side, -2.4, 0.85)).as_dvec3();
+                let place = look(self.world.player()).wheel;
+                for side in [-1.0, 1.0] {
+                    let wheel = vec3(place.x * side, place.y, place.z);
+                    let wheel = at + (rotation * wheel).as_dvec3();
                     self.effects.tyre_smoke(wheel, drift, 14);
                 }
             }
             Event::Gear { .. } => synth.play(Shot::Gear, 0.7, 0.0, 0.0),
-            Event::Serviced => self.say("REARMED AND REFUELLED", GREEN),
-            Event::Wave { number } => self.say(&format!("WAVE {number} - BANDITS INBOUND"), AMBER),
+            Event::Serviced => {
+                let armed = self.world.player().craft == Craft::Fighter;
+                let text = if armed && !self.world.is_peaceful() {
+                    "سوخت‌گیری و تجهیز کامل شد"
+                } else {
+                    "سوخت‌گیری کامل شد"
+                };
+                self.say(text, GREEN);
+            }
+            Event::Docked => {
+                synth.play(Shot::Gear, 0.8, 0.0, 0.0);
+                self.say("به ایستگاه فضایی خوش آمدید", GREEN);
+            }
+            Event::Space { leaving: true } => self.say("به فضا رسیدید", WHITE),
+            Event::Space { leaving: false } => self.say("به جو زمین بازگشتید", WHITE),
+            Event::Landmark { name } => self.say(&format!("به {name} رسیدید"), AMBER),
+            Event::Wave { number } => {
+                self.say(&format!("موج {number}؛ دشمن در راه است"), AMBER);
+            }
         }
     }
 
@@ -353,9 +473,9 @@ impl Session {
                     }
                     let strength = condensation::vortex_trails(&jet.air, jet.load_factor) as f32;
                     for (side, x) in [(3, -1.0), (4, 1.0)] {
-                        let half = if jet.team == Team::Blue { 6.3 } else { 6.9 };
+                        let tip = look(jet).tip;
                         if strength > 0.05 {
-                            let tip = spot(x * half, -0.05, 4.2);
+                            let tip = spot(x * tip.x, tip.y, tip.z);
                             let kind = Trail::Vortex(side as u8);
                             trails.push((key + side, kind, tip, velocity, strength));
                         } else {
@@ -400,7 +520,7 @@ impl Session {
             View::Cockpit => {
                 // The head sinks and leans with the load factor.
                 let g = (player.load_factor as f32 - 1.0).clamp(-3.0, 8.0);
-                let head = PILOT_EYE + vec3(0.0, -0.006 * g, 0.004 * g);
+                let head = look(player).eye + vec3(0.0, -0.006 * g, 0.004 * g);
                 Eye {
                     position: at + (rotation * head).as_dvec3(),
                     rotation: rotation * turn * Quat::from_rotation_x(-0.13),
@@ -409,8 +529,9 @@ impl Session {
             }
             View::Chase => {
                 let frame = self.chase * turn;
-                let distance = 17.5 + 3.0 * reheat;
-                let position = at + (frame * vec3(0.0, 3.6, distance)).as_dvec3();
+                let (height, distance) = look(player).chase;
+                let distance = distance * (1.0 + 0.17 * reheat);
+                let position = at + (frame * vec3(0.0, height, distance)).as_dvec3();
                 let target = at + (frame * vec3(0.0, 1.9, -45.0)).as_dvec3();
                 Eye {
                     position,
@@ -444,9 +565,17 @@ impl Session {
                     tilt.sin(),
                     angle.cos() * tilt.cos(),
                 );
+                let distance = look(player).orbit;
+                let rotation = look_along(-out, Vec3::Y);
+                // The menu covers the right side of the picture.
+                let aside = if self.start == Start::Demo {
+                    rotation * Vec3::X * distance * 0.17
+                } else {
+                    Vec3::ZERO
+                };
                 Eye {
-                    position: at + (out * 18.5).as_dvec3(),
-                    rotation: look_along(-out, Vec3::Y),
+                    position: at + (out * distance + aside).as_dvec3(),
+                    rotation,
                     fov: 0.85,
                 }
             }
@@ -534,6 +663,12 @@ impl Session {
         matches!(self.world.stage(), Stage::GameOver(since) if since > 2.5)
     }
 
+    /// Score and kills, which only a fight has.
+    pub(crate) fn result(&self) -> Option<(u32, u32)> {
+        let world = &self.world;
+        (!world.is_peaceful()).then(|| (world.score(), world.kills()))
+    }
+
     /// Describes the current moment to the renderer.
     pub(crate) fn frame(&self, size: (u32, u32), show_hud: bool) -> Frame {
         let eye = self.last_eye;
@@ -554,14 +689,25 @@ impl Session {
             let own = jet.id == player.id;
             let (position, rotation) = self.pose(jet);
             let blue = jet.team == Team::Blue;
-            let reheat = jet.engine.reheat();
+            let look = look(jet);
+            let rocket = jet.craft == Craft::Spacecraft;
+            let reheat = match jet.craft {
+                Craft::Fighter => jet.engine.reheat(),
+                Craft::Airliner => 0.0,
+                Craft::Spacecraft => 0.55 * jet.engine.state().spool + 0.45 * jet.engine.reheat(),
+            };
             let spool = jet.engine.state().spool as f32;
-            let seat = if own && inside { PILOT_EYE } else { Vec3::ZERO };
+            let cockpit = own && inside;
+            let seat = if cockpit { PILOT_EYE } else { Vec3::ZERO };
+            // Only the fighter has a cockpit; the others look out of the nose.
+            if cockpit && jet.craft != Craft::Fighter {
+                continue;
+            }
             draws.push(Draw {
-                model: match (own && inside, blue) {
-                    (true, _) => ModelId::Cockpit,
-                    (_, true) => ModelId::Player,
-                    _ => ModelId::Bandit,
+                model: if cockpit {
+                    ModelId::Cockpit
+                } else {
+                    look.model
                 },
                 position: position + (rotation * seat).as_dvec3(),
                 rotation,
@@ -571,7 +717,7 @@ impl Session {
             });
             let at = |p: Vec3| position + (rotation * p).as_dvec3();
             if !(own && inside) {
-                if blue {
+                if jet.craft == Craft::Fighter && blue {
                     for (model, position) in stores(jet) {
                         draws.push(Draw {
                             model,
@@ -583,11 +729,7 @@ impl Session {
                         });
                     }
                 }
-                let (nozzle, radius) = if blue {
-                    (vec3(0.95, 0.06, 9.0), 0.52_f32)
-                } else {
-                    (vec3(1.2, -0.1, 9.85), 0.48)
-                };
+                let (nozzle, radius) = look.nozzle;
                 if position.distance(eye.position) < 6_000.0 {
                     let plume = Plume::new(f64::from(radius) * 2.0, jet.air.mach, reheat);
                     for side in [-1.0, 1.0] {
@@ -600,7 +742,12 @@ impl Session {
                                 plume.cell_length() as f32,
                                 plume.cells as f32,
                             ],
-                            state: [reheat as f32, 0.37 + side * 0.21, 0.0, spool],
+                            state: [
+                                plume_light(reheat as f32, rocket),
+                                0.37 + side * 0.21,
+                                0.0,
+                                spool,
+                            ],
                         });
                     }
                 }
@@ -638,6 +785,9 @@ impl Session {
                 });
             }
         }
+        if !inside {
+            self.thrusters(&eye, &mut extra);
+        }
         self.weapons(&eye, &mut draws, &mut streams, &mut extra, &mut flashes);
 
         let scale = size.1 as f32 / 1_080.0;
@@ -659,11 +809,49 @@ impl Session {
             streams,
             flashes,
             overlay,
-            panels: inside.then(|| hud::panels(self)),
+            panels: (inside && player.craft == Craft::Fighter).then(|| hud::panels(self)),
             focus,
             shutter: 0.45,
             exposure: 0.74,
             subject,
+        }
+    }
+
+    /// Adds the jets of the thrusters that turn a spacecraft.
+    fn thrusters(&self, eye: &Eye, extra: &mut Vec<crate::render::Sprite>) {
+        let player = self.world.player();
+        if !player.craft.has_thrusters() || !player.is_alive() {
+            return;
+        }
+        let power = space::authority(&player.air) as f32;
+        if power < 0.2 || self.world.is_docked() {
+            return;
+        }
+        let (at, rotation) = self.pose(player);
+        let c = &player.controls;
+        let (pitch, roll, yaw) = (c.pitch as f32, c.roll as f32, c.yaw as f32);
+        let flicker = 0.75 + 0.25 * (self.time * 190.0).sin() as f32;
+        let up = Vec3::Y;
+        // Place, direction of the gas, and strength.
+        for (place, gas, strength) in [
+            (vec3(0.0, 1.1, -6.6), up, -pitch),
+            (vec3(0.0, -1.0, -6.6), -up, pitch),
+            (vec3(6.8, -0.3, 4.6), up, roll),
+            (vec3(-6.8, -0.3, 4.6), up, -roll),
+            (vec3(1.2, 0.1, -6.8), Vec3::X, -yaw),
+            (vec3(-1.2, 0.1, -6.8), Vec3::NEG_X, yaw),
+        ] {
+            let strength = strength * power * flicker;
+            if strength < 0.05 {
+                continue;
+            }
+            for k in 0..4 {
+                let along = 0.25 + 0.42 * k as f32;
+                let spot = at + (rotation * (place + gas * along)).as_dvec3();
+                let color = vec3(0.72, 0.84, 1.0) * strength * 5.0 / (1.0 + k as f32);
+                let place = (spot - eye.position).as_vec3();
+                extra.push(effects::glow(place, 0.28 + 0.26 * k as f32, color));
+            }
         }
     }
 
@@ -749,6 +937,11 @@ impl Session {
     }
 }
 
+/// Strength of a plume; a rocket burns whenever its engine runs.
+fn plume_light(reheat: f32, rocket: bool) -> f32 {
+    if rocket { reheat * 1.35 } else { reheat }
+}
+
 /// Missiles still on the rails, in the frame of the player model.
 fn stores(jet: &Jet) -> Vec<(ModelId, Vec3)> {
     let station = |model, count: u32, outer: f32, inner: f32, z: f32| {
@@ -765,6 +958,9 @@ fn stores(jet: &Jet) -> Vec<(ModelId, Vec3)> {
 
 /// Deflections of the movable parts.
 fn motions(jet: &Jet) -> Vec<(&'static str, Motion)> {
+    if jet.craft != Craft::Fighter {
+        return large_motions(jet);
+    }
     let s = jet.surfaces.position();
     let (pitch, roll, yaw, flaps) = (s.pitch as f32, s.roll as f32, s.yaw as f32, s.flaps as f32);
     let mut motions = vec![
@@ -795,6 +991,33 @@ fn motions(jet: &Jet) -> Vec<(&'static str, Motion)> {
         ("gear_door_nose", Motion::Turn(1.48 * open)),
         ("gear_door_main", Motion::Turn(1.43 * open)),
     ]);
+    motions
+}
+
+/// Deflections of the airliner and the spacecraft.
+fn large_motions(jet: &Jet) -> Vec<(&'static str, Motion)> {
+    let s = jet.surfaces.position();
+    let (pitch, roll, yaw, flaps) = (s.pitch as f32, s.roll as f32, s.yaw as f32, s.flaps as f32);
+    let mut motions = vec![
+        ("flap_R", Motion::Turn(0.50 * flaps - 0.25 * roll)),
+        ("flap_L", Motion::Turn(0.50 * flaps + 0.25 * roll)),
+        ("elevator", Motion::Turn(-0.36 * pitch)),
+        ("rudder", Motion::Turn(0.40 * yaw)),
+    ];
+    let extension = jet.gear.extension() as f32;
+    if extension < 0.02 {
+        motions.push(("gear", Motion::Hide));
+        return motions;
+    }
+    let squeeze = jet.gear.loads().compression;
+    let lift = 2.2 * (1.0 - extension);
+    let names = ["gear_nose", "gear_main_L", "gear_main_R"];
+    motions.extend(
+        names
+            .into_iter()
+            .zip(squeeze)
+            .map(|(name, squeeze)| (name, Motion::Leg(0.0, squeeze as f32 + lift))),
+    );
     motions
 }
 
@@ -865,6 +1088,32 @@ mod tests {
         let inside = session.frame((1_280, 720), true);
         assert!(inside.draws.iter().all(|d| d.model != ModelId::Player));
         assert!(inside.panels.is_some());
+    }
+
+    #[test]
+    fn every_craft_and_mode_can_be_drawn() {
+        use crate::mission::Mode;
+        for mode in [Mode::Combat, Mode::Open, Mode::Airliner, Mode::Space] {
+            for airborne in [false, true] {
+                let mission = Mission {
+                    mode,
+                    airborne,
+                    ..Mission::default()
+                };
+                let mut session = Session::launch(&mission, 5, 0.4);
+                for view in [View::Chase, View::Cockpit, View::Orbit] {
+                    session.view = view;
+                    session.update(&Controls::default(), 0.05, &mut silent());
+                    let frame = session.frame((1_280, 720), true);
+                    assert!(!frame.overlay.vertices().is_empty());
+                    let own = look(session.world.player()).model;
+                    let seen = frame.draws.iter().any(|draw| draw.model == own);
+                    assert_eq!(seen, view != View::Cockpit, "{mode:?} {view:?}");
+                }
+                let preview = Session::preview(&mission, 5);
+                assert!(preview.world.is_peaceful());
+            }
+        }
     }
 
     #[test]

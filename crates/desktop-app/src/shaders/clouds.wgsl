@@ -38,6 +38,9 @@ fn phase(c: f32, k: f32) -> f32 { return (1.0 - k * k) / (12.566 * pow(1.0 + k *
     let z = textureLoad(scene_depth, vec2i(i.uv * g.size.xy), 0);
     var limit = 60000.0;
     if (z > 0.0) { limit = length(ray) / z; }
+    // Painted clouds take over above the weather.
+    let share = 1.0 - g.space.z;
+    if (share <= 0.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
     let y = g.camera.y;
     var t0 = 0.0; var t1 = limit;
     if (abs(dir.y) > 1e-4) {
@@ -60,9 +63,14 @@ fn phase(c: f32, k: f32) -> f32 { return (1.0 - k * k) / (12.566 * pow(1.0 + k *
     for (var n = 0; n < 120; n++) {
         if (t > t1 || clear < 0.015) { break; }
         let q = g.camera.xyz + dir * t;
-        let d = density(q, false);
         // Small steps near the camera, longer ones far away.
         let step_ = max(ds * 0.55, 26.0 + t * 0.010);
+        if (weather(q.xz) <= 0.0) {
+            // Clear air: nothing to find before the next cloud.
+            t += step_ * 2.5;
+            continue;
+        }
+        let d = density(q, false);
         if (d > 0.0) {
             var depth = 0.0;
             var l = 55.0;
@@ -89,6 +97,6 @@ fn phase(c: f32, k: f32) -> f32 { return (1.0 - k * k) / (12.566 * pow(1.0 + k *
     let cover = 1.0 - clear;
     let rel = dir * reach / cover;
     let hazy = aerial(light / cover, rel);
-    let far = smoothstep(52000.0, 26000.0, reach / cover);
+    let far = smoothstep(52000.0, 26000.0, reach / cover) * share;
     return vec4f(hazy * cover * far, mix(1.0, clear, far));
 }

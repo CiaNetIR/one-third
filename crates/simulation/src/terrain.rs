@@ -1,9 +1,11 @@
-//! Procedural island terrain.
+//! Ground of the whole world: a training island and, north of it, Iran.
 //!
 //! The renderer samples the same function through the WASM boundary, so what
 //! the player sees is exactly what aircraft collide with.
 
-/// Radius of the archipelago in metres; beyond it there is only open sea.
+use crate::iran;
+
+/// Radius of the training island in metres; around it there is only open sea.
 pub const WORLD_RADIUS: f64 = 34_000.0;
 
 /// Coastal airbase with one runway that points north, towards the sea.
@@ -57,8 +59,67 @@ pub mod airbase {
     }
 }
 
+/// Whether a position lies on the levelled ground of any airport.
+pub fn on_airfield(north: f64, east: f64) -> bool {
+    airbase::contains(north, east) || airfield(north, east).is_some_and(|(_, level)| level >= 1.0)
+}
+
+/// North coordinate of the centre of the map around a position and its radius.
+pub fn map_centre(north: f64) -> (f64, f64) {
+    if north > iran::NORTH - iran::SIZE / 2.0 - 2_000.0 {
+        (iran::NORTH, iran::SIZE / 2.0)
+    } else {
+        (0.0, WORLD_RADIUS)
+    }
+}
+
+/// Whether a position lies on the island, on the Iran map or between them.
+pub fn in_bounds(north: f64, east: f64) -> bool {
+    let island = north.hypot(east) < WORLD_RADIUS * 1.15;
+    let strait = (0.0..iran::NORTH).contains(&north) && east.abs() < WORLD_RADIUS;
+    let reach = iran::SIZE / 2.0 + 4_000.0;
+    island || strait || ((north - iran::NORTH).abs() < reach && east.abs() < reach)
+}
+
+/// Airport close to a position and the weight of its levelled ground.
+fn airfield(north: f64, east: f64) -> Option<(&'static iran::Airport, f64)> {
+    iran::AIRPORTS.iter().find_map(|airport| {
+        let close =
+            (north - airport.north).abs() < 12_000.0 && (east - airport.east).abs() < 12_000.0;
+        let (along, across) = airport.local(north, east);
+        let outside = |v: f64, low: f64, high: f64| (low - v).max(v - high).max(0.0);
+        let gap = outside(along, -1_900.0, 1_850.0).hypot(outside(across, -240.0, 560.0));
+        let corridor = (along.abs() < 9_400.0 && across.abs() < 3_200.0) || gap < 1_100.0;
+        (close && corridor).then(|| (airport, smooth(1.0 - gap / 1_100.0)))
+    })
+}
+
+fn iran_height(north: f64, east: f64) -> f64 {
+    let natural = iran::natural_height(north, east);
+    let Some((airport, level)) = airfield(north, east) else {
+        return natural;
+    };
+    let elevation = airport.elevation();
+    if level >= 1.0 {
+        return elevation;
+    }
+    // Hills are cut down under the approaches at both ends of the runway.
+    let (along, across) = airport.local(north, east);
+    let distance = along.abs() - 1_900.0;
+    let ceiling = elevation + 0.035 * distance.max(0.0);
+    let side = across.abs() - 350.0 - 0.2 * distance.max(0.0);
+    let weight = smooth(1.0 - side / 1_300.0)
+        * smooth(1.0 + distance / 1_300.0)
+        * smooth(1.0 - (distance - 5_000.0) / 2_500.0);
+    let natural = natural - (natural - ceiling).max(0.0) * weight;
+    natural + (elevation - natural) * level
+}
+
 /// Terrain height in metres at a north/east position. Negative is under water.
 pub fn height(north: f64, east: f64) -> f64 {
+    if iran::contains(north, east) {
+        return iran_height(north, east);
+    }
     let level = airbase::weight(north, east);
     if level >= 1.0 {
         return airbase::ELEVATION;
@@ -106,6 +167,12 @@ pub fn surface(north: f64, east: f64) -> f64 {
     height(north, east).max(0.0)
 }
 
+/// Smooth step of a value that is first clamped to `0..=1`.
+pub(crate) fn smooth(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 fn hash(x: i64, y: i64) -> f64 {
     let mut h = (x as u64)
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -117,7 +184,7 @@ fn hash(x: i64, y: i64) -> f64 {
 }
 
 /// Gradient noise in roughly `-1..1` with continuous second derivatives.
-fn noise(x: f64, y: f64) -> f64 {
+pub(crate) fn noise(x: f64, y: f64) -> f64 {
     let (x0, y0) = (x.floor(), y.floor());
     let (fx, fy) = (x - x0, y - y0);
     let fade = |t: f64| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);

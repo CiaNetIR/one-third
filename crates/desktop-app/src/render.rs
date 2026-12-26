@@ -5,16 +5,20 @@
 //! haze, lens effects, bloom, and the ACES grade with the overlay on top.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Mat3, Mat4, Quat, Vec3, Vec4, vec3};
+use simulation::{iran, space, terrain};
 
-use crate::assets::{self, MaterialKind, Model};
+use crate::assets::{self, MaterialKind, Model, Progress, Store};
+use crate::globe;
 use crate::gpu::{self, Bind, DEPTH, HDR, Recipe, Stream};
-use crate::landscape::{self, Built, CHUNK, LAND_MAP, LandMap, Streamer, TREE_MODELS, TileKey};
+use crate::landscape::{
+    self, Built, CHUNK, DISTRICT, FAR_MAP, Land, LandMap, Streamer, TREE_MODELS, TileKey, WINDOW,
+};
 use crate::overlay::{Canvas, Ink};
 use crate::sky::{self, CLOUD_SIZE, NOISE_SIZE, SKY_SIZE, Sky};
+use crate::splash;
 
 const NEAR: f32 = 0.06;
 const SAMPLES: u32 = 4;
@@ -24,7 +28,7 @@ pub(crate) const PANEL_SIZE: (u32, u32) = (1_536, 512);
 
 /// Models by role; the order matches `MODEL_NAMES`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(dead_code, reason = "the airbase places its buildings by name")]
+#[expect(dead_code, reason = "airfields place their buildings by name")]
 pub(crate) enum ModelId {
     Player,
     Bandit,
@@ -36,10 +40,15 @@ pub(crate) enum ModelId {
     Tower,
     Tank,
     Truck,
+    Airliner,
+    Spacecraft,
+    SpaceStation,
+    MiladTower,
+    AzadiTower,
     TreePine,
 }
 
-const MODEL_NAMES: [&str; 13] = [
+pub(crate) const MODEL_NAMES: [&str; 18] = [
     "player_jet",
     "bandit_jet",
     "missile",
@@ -50,6 +59,11 @@ const MODEL_NAMES: [&str; 13] = [
     "tower",
     "tank",
     "truck",
+    "airliner",
+    "spacecraft",
+    "space_station",
+    "milad_tower",
+    "azadi_tower",
     TREE_MODELS[0],
     TREE_MODELS[1],
     TREE_MODELS[2],
@@ -64,24 +78,36 @@ pub(crate) struct Detail {
     pub(crate) shadows: u32,
     /// Share of the trees beyond the nearest groves.
     pub(crate) trees: f64,
+    /// Side of the fine land map.
+    pub(crate) land: u32,
+    /// Distance up to which houses are drawn, in metres.
+    pub(crate) cities: f64,
     /// Images and models decoded at once; decoding a large one takes over 100 MB.
     pub(crate) loaders: usize,
+    /// Whether textures are compressed where the graphics card can read them.
+    pub(crate) compress: bool,
 }
 
 impl Detail {
     #[cfg(not(target_os = "ios"))]
     pub(crate) const DESKTOP: Self = Self {
         textures: 4_096,
-        shadows: 3_072,
+        shadows: 2_048,
         trees: 1.0,
-        loaders: 16,
+        land: 2_048,
+        cities: 24_000.0,
+        loaders: 6,
+        compress: true,
     };
     /// Fits the memory limit that iOS sets for an app.
     pub(crate) const PHONE: Self = Self {
         textures: 1_024,
         shadows: 1_536,
         trees: 0.5,
+        land: 1_024,
+        cities: 9_000.0,
         loaders: 1,
+        compress: false,
     };
 }
 
@@ -177,6 +203,7 @@ pub(crate) struct Stats {
     pub(crate) triangles: u64,
     pub(crate) tiles: u32,
     pub(crate) trees: u32,
+    pub(crate) houses: u32,
     pub(crate) culled: u32,
 }
 
@@ -196,6 +223,11 @@ struct Globals {
     light: [[f32; 4]; 4],
     light_color: [[f32; 4]; 4],
     sh: [[f32; 4]; 9],
+    space: [f32; 4],
+    wrap: [f32; 4],
+    window: [f32; 4],
+    field: [f32; 4],
+    cell: [f32; 4],
 }
 
 #[repr(C)]
@@ -247,6 +279,14 @@ struct GpuGrove {
     cards: [Option<wgpu::Buffer>; 3],
 }
 
+struct GpuDistrict {
+    /// Missing where no building stands.
+    houses: Option<wgpu::Buffer>,
+    count: u32,
+    low: f32,
+    high: f32,
+}
+
 struct Targets {
     size: (u32, u32),
     scene_ms: wgpu::TextureView,
@@ -272,10 +312,12 @@ struct Pipelines {
     masked: [wgpu::RenderPipeline; 2],
     impostor: wgpu::RenderPipeline,
     terrain: wgpu::RenderPipeline,
+    city: wgpu::RenderPipeline,
     ocean: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     shadow_masked: wgpu::RenderPipeline,
+    city_shadow: wgpu::RenderPipeline,
     ssao: wgpu::RenderPipeline,
     clouds: wgpu::RenderPipeline,
     compose: wgpu::RenderPipeline,
@@ -327,10 +369,15 @@ pub(crate) struct Renderer {
     screens: [(wgpu::Buffer, wgpu::BindGroup); 2],
     panel_view: wgpu::TextureView,
     tile_indices: (wgpu::Buffer, u32),
+    sea_indices: (wgpu::Buffer, u32),
     streamer: Streamer,
     tiles: HashMap<TileKey, GpuTile>,
     groves: HashMap<(i32, i32), GpuGrove>,
-    land: LandMap,
+    districts: HashMap<(i32, i32), GpuDistrict>,
+    land: Land,
+    land_texture: wgpu::Texture,
+    /// Frames until scenery far behind the camera is thrown away.
+    sweep: u32,
     sky: Sky,
     sun: Vec3,
     previous: Option<(Mat4, DVec3)>,
@@ -346,9 +393,10 @@ fn shader(device: &wgpu::Device, label: &str, parts: &[&str]) -> wgpu::ShaderMod
 }
 
 /// WGSL sources of all passes, joined with what they include.
-pub(crate) fn sources() -> [(&'static str, Vec<&'static str>); 11] {
+pub(crate) fn sources() -> [(&'static str, Vec<&'static str>); 13] {
     const COMMON: &str = include_str!("shaders/common.wgsl");
     const SHADOW: &str = include_str!("shaders/shadow.wgsl");
+    const HOUSE: &str = include_str!("shaders/house.wgsl");
     const SCENE_DEPTH: &str =
         "@group(3) @binding(0) var scene_depth: texture_depth_multisampled_2d;\n";
     [
@@ -364,6 +412,14 @@ pub(crate) fn sources() -> [(&'static str, Vec<&'static str>); 11] {
         (
             "terrain",
             vec![COMMON, SHADOW, include_str!("shaders/terrain.wgsl")],
+        ),
+        (
+            "city",
+            vec![COMMON, SHADOW, HOUSE, include_str!("shaders/city.wgsl")],
+        ),
+        (
+            "city depth",
+            vec![HOUSE, include_str!("shaders/city_depth.wgsl")],
         ),
         ("ocean", vec![COMMON, include_str!("shaders/ocean.wgsl")]),
         ("sky", vec![COMMON, include_str!("shaders/sky.wgsl")]),
@@ -426,15 +482,15 @@ impl Pipelines {
             layout(36, &mesh, per_vertex),
             layout(16, &card, per_instance),
         ];
-        let ground = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+        let ground = wgpu::vertex_attr_array![0 => Float32, 1 => Snorm8x4];
+        let house = wgpu::vertex_attr_array![4 => Float32x4, 5 => Float32x3, 6 => Uint32];
+        let house_buffers = [layout(32, &house, per_instance)];
         let ground_buffers = [
-            layout(24, &ground, per_vertex),
+            layout(8, &ground, per_vertex),
             layout(16, &card, per_instance),
         ];
         let plume_buffers = [layout(80, &plume, per_instance)];
         let sprite_buffers = [layout(64, &instance, per_instance)];
-        let ink = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4];
-        let ink_buffers = [layout(32, &ink, per_vertex)];
 
         let nearer = Some((true, wgpu::CompareFunction::Greater));
         let base = |label, module: &'static str, fragment| Recipe {
@@ -492,18 +548,7 @@ impl Pipelines {
                 },
             )
         };
-        let ink = |label, format| {
-            gpu::pipeline(
-                device,
-                &Recipe {
-                    layouts: &[&layouts.screen],
-                    buffers: &ink_buffers,
-                    format: Some(format),
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    ..base(label, "overlay", "fs")
-                },
-            )
-        };
+        let ink = |format| splash::pipeline(device, &layouts.screen, &modules["overlay"], format);
         let effects = [&layouts.globals, &layouts.depth];
         Self {
             solid: [scene("solid", &[], back), scene("two-sided", &[], None)],
@@ -532,6 +577,27 @@ impl Pipelines {
                     depth: nearer,
                     samples: SAMPLES,
                     ..base("terrain", "terrain", "fs")
+                },
+            ),
+            city: gpu::pipeline(
+                device,
+                &Recipe {
+                    layouts: &lit[..2],
+                    buffers: &house_buffers,
+                    depth: nearer,
+                    samples: SAMPLES,
+                    ..base("city", "city", "fs")
+                },
+            ),
+            city_shadow: gpu::pipeline(
+                device,
+                &Recipe {
+                    fragment: None,
+                    layouts: &[&layouts.cascade],
+                    buffers: &house_buffers,
+                    format: None,
+                    depth: Some((true, wgpu::CompareFunction::Less)),
+                    ..base("city shadow", "city depth", "fs")
                 },
             ),
             ocean: gpu::pipeline(
@@ -621,8 +687,8 @@ impl Pipelines {
                 }),
             ),
             grade: post("grade", "fs_grade", output, None),
-            overlay: ink("overlay", output),
-            panels: ink("panels", wgpu::TextureFormat::Rgba8UnormSrgb),
+            overlay: ink(output),
+            panels: ink(wgpu::TextureFormat::Rgba8UnormSrgb),
         }
     }
 }
@@ -774,16 +840,18 @@ type Placed<'a> = (usize, Mat4, &'a [(&'a str, Motion)], f32, f32);
 impl Renderer {
     /// Loads all assets and prepares the pipelines for an output format.
     pub(crate) fn new(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
+        (device, queue): (wgpu::Device, wgpu::Queue),
         output: wgpu::TextureFormat,
         size: (u32, u32),
-        folder: &Path,
-        detail: Detail,
+        store: &Store,
+        mut detail: Detail,
+        progress: &Progress,
     ) -> Result<Self, String> {
+        let blocks = wgpu::Features::TEXTURE_COMPRESSION_BC;
+        detail.compress &= device.features().contains(blocks);
         let sun = vec3(0.62, 0.52, -0.58).normalize();
         let (land, sky, noise, clouds, models) = std::thread::scope(|scope| {
-            let land = scope.spawn(|| LandMap::new(sun));
+            let land = scope.spawn(|| LandMap::far(sun));
             let sky = scope.spawn(|| Sky::new(sun));
             let noise = scope.spawn(sky::surface_noise);
             let clouds = scope.spawn(sky::cloud_noise);
@@ -792,7 +860,13 @@ impl Renderer {
             for names in MODEL_NAMES.chunks(detail.loaders) {
                 let jobs: Vec<_> = names
                     .iter()
-                    .map(|name| scope.spawn(move || assets::load(folder, name, detail)))
+                    .map(|name| {
+                        scope.spawn(move || {
+                            let model = assets::load(store, name, detail);
+                            progress.step();
+                            model
+                        })
+                    })
                     .collect();
                 for job in jobs {
                     models.push(job.join().map_err(failed)??);
@@ -807,12 +881,17 @@ impl Renderer {
             ))
         })?;
 
+        for _ in 0..4 {
+            progress.step();
+        }
+        let ready = splash::Ready::new(&device, &queue);
         use Bind::{Comparison, DepthArray, DepthSamples, Filtering, Texture, Uniform, Volume};
         let layouts = Layouts {
             globals: gpu::bind_layout(
                 &device,
                 &[
-                    Uniform, Filtering, Filtering, Texture, Texture, Texture, Volume,
+                    Uniform, Filtering, Filtering, Texture, Texture, Texture, Volume, Texture,
+                    Texture,
                 ],
             ),
             shadow: gpu::bind_layout(&device, &[DepthArray, Comparison]),
@@ -820,7 +899,7 @@ impl Renderer {
             depth: gpu::bind_layout(&device, &[DepthSamples]),
             post: gpu::bind_layout(&device, &[DepthSamples, Texture, Texture, Texture]),
             cascade: gpu::bind_layout(&device, &[Uniform, Filtering]),
-            screen: gpu::bind_layout(&device, &[Uniform]),
+            screen: ready.layout.clone(),
         };
         let pipelines = Pipelines::new(&device, &layouts, output);
 
@@ -842,12 +921,32 @@ impl Renderer {
         let noise = mip_noise(noise);
         let noise_levels: Vec<&[u8]> = noise.iter().map(Vec::as_slice).collect();
         let noise_view = flat(rgba8, (NOISE_SIZE, NOISE_SIZE, 1), d2, 4, &noise_levels);
+        let land = Land {
+            near: LandMap::empty(),
+            far: land,
+        };
+        let zeros = vec![0_u8; detail.land as usize * detail.land as usize * 4];
         let land_view = flat(
             wgpu::TextureFormat::Rg16Float,
-            (LAND_MAP, LAND_MAP, 1),
+            (detail.land, detail.land, 1),
             d2,
             4,
-            &[bytemuck::cast_slice(&land.texels)],
+            &[&zeros],
+        );
+        let far_view = flat(
+            HDR,
+            (FAR_MAP, FAR_MAP, 1),
+            d2,
+            8,
+            &[bytemuck::cast_slice(&land.far.texels)],
+        );
+        let earth = landscape::earth();
+        let earth_view = flat(
+            wgpu::TextureFormat::R16Float,
+            (landscape::EARTH_MAP.0, landscape::EARTH_MAP.1, 1),
+            d2,
+            2,
+            &[bytemuck::cast_slice(&earth)],
         );
         let cloud_view = flat(
             rgba8,
@@ -883,6 +982,8 @@ impl Renderer {
                 wgpu::BindingResource::TextureView(&noise_view),
                 wgpu::BindingResource::TextureView(&land_view),
                 wgpu::BindingResource::TextureView(&cloud_view),
+                wgpu::BindingResource::TextureView(&far_view),
+                wgpu::BindingResource::TextureView(&earth_view),
             ],
         );
 
@@ -917,7 +1018,7 @@ impl Renderer {
         );
         let cascades = (0..3)
             .map(|_| {
-                let buffer = gpu::buffer(&device, &[[[0.0_f32; 4]; 4]], uniform);
+                let buffer = gpu::buffer(&device, &[[[0.0_f32; 4]; 6]], uniform);
                 let group = gpu::bind_group(
                     &device,
                     &layouts.cascade,
@@ -929,11 +1030,8 @@ impl Renderer {
                 (buffer, group)
             })
             .collect();
-        let screens = std::array::from_fn(|_| {
-            let buffer = gpu::buffer(&device, &[[0.0_f32; 4]], uniform);
-            let group = gpu::bind_group(&device, &layouts.screen, &[buffer.as_entire_binding()]);
-            (buffer, group)
-        });
+        let screens = std::array::from_fn(|_| ready.screen(&device));
+        progress.step();
 
         let panel_view = gpu::view(&gpu::target(
             &device,
@@ -957,12 +1055,17 @@ impl Renderer {
         let bins = std::array::from_fn(|_| vec![Vec::new(); first]);
         let vertex = wgpu::BufferUsages::VERTEX;
         let indices = landscape::tile_indices();
+        let sea = sea_indices();
         let targets = Targets::new(&device, &layouts, &blank, size);
         Ok(Self {
             targets,
             tile_indices: (
                 gpu::buffer(&device, &indices, wgpu::BufferUsages::INDEX),
                 indices.len() as u32,
+            ),
+            sea_indices: (
+                gpu::buffer(&device, &sea, wgpu::BufferUsages::INDEX),
+                sea.len() as u32,
             ),
             instances: std::array::from_fn(|_| Stream::new(&device, vertex)),
             sprite_stream: Stream::new(&device, vertex),
@@ -985,10 +1088,13 @@ impl Renderer {
             bins,
             screens,
             panel_view,
-            streamer: Streamer::new(),
+            streamer: Streamer::new(sun, detail.land),
             tiles: HashMap::new(),
             groves: HashMap::new(),
+            districts: HashMap::new(),
             land,
+            land_texture: land_view.texture().clone(),
+            sweep: 0,
             sky,
             sun,
             previous: None,
@@ -1053,7 +1159,43 @@ impl Renderer {
                     });
                     self.groves.insert(key, GpuGrove { grove, cards });
                 }
+                Built::District(key, district) => {
+                    let houses = &district.houses;
+                    let buffer = (!houses.is_empty())
+                        .then(|| gpu::buffer(&self.device, houses.as_slice(), vertex));
+                    let district = GpuDistrict {
+                        houses: buffer,
+                        count: houses.len() as u32,
+                        low: district.low,
+                        high: district.high,
+                    };
+                    self.districts.insert(key, district);
+                }
+                Built::Land(map) => {
+                    let side = self.detail.land;
+                    self.queue.write_texture(
+                        self.land_texture.as_image_copy(),
+                        bytemuck::cast_slice(&map.texels),
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(side * 4),
+                            rows_per_image: Some(side),
+                        },
+                        self.land_texture.size(),
+                    );
+                    self.land.near = map;
+                    self.land.near.texels = Vec::new();
+                }
             }
+        }
+        let centre = self.land.near.centre;
+        if (camera.x - centre.0).abs().max((camera.z - centre.1).abs()) > 6_500.0 {
+            self.streamer.map(camera);
+        }
+        self.sweep += 1;
+        if self.sweep > 90 {
+            self.sweep = 0;
+            self.forget(camera);
         }
         self.streamer
             .select(camera)
@@ -1062,19 +1204,69 @@ impl Renderer {
             .collect()
     }
 
+    /// Frees scenery that the camera has left far behind.
+    fn forget(&mut self, camera: DVec3) {
+        let streamer = &mut self.streamer;
+        self.tiles.retain(|key, _| {
+            let keep = !key.is_far(camera);
+            if !keep {
+                streamer.forget_tile(key);
+            }
+            keep
+        });
+        let near = |key: &(i32, i32), side: f64, range: f64| {
+            let gap = |index: i32, v: f64| (f64::from(index) + 0.5) * side - v;
+            gap(key.0, camera.x).hypot(gap(key.1, camera.z)) < range * 1.25 + side * 2.0
+        };
+        self.groves.retain(|key, _| {
+            let keep = near(key, CHUNK, landscape::TREE_RANGE);
+            if !keep {
+                streamer.forget_grove(key);
+            }
+            keep
+        });
+        let range = self.detail.cities;
+        self.districts.retain(|key, _| {
+            let keep = near(key, DISTRICT, range);
+            if !keep {
+                streamer.forget_district(key);
+            }
+            keep
+        });
+    }
+
     fn collect_models(&mut self, frame: &Frame, frustum: &Frustum, zoom: f32) {
         let camera = frame.eye.position;
-        let props = self.models[ModelId::Airbase as usize].places.iter();
-        let base = airbase_position();
-        let mut draws: Vec<Placed> = props
-            .filter_map(|(name, pose)| {
+        let props = &self.models[ModelId::Airbase as usize].places;
+        let mut draws: Vec<Placed> = Vec::new();
+        for airport in iran::airports() {
+            let place = DVec3::new(airport.east, airport.elevation(), -airport.north) - camera;
+            if place.length() > 60_000.0 {
+                continue;
+            }
+            let turn = Quat::from_rotation_y(-airport.heading.to_radians() as f32);
+            let field = Mat4::from_rotation_translation(turn, place.as_vec3());
+            draws.push((ModelId::Airbase as usize, field, &[], 0.0, 1.0));
+            draws.extend(props.iter().filter_map(|(name, pose)| {
                 let model = MODEL_NAMES.iter().position(|n| n == name)?;
-                let shift = Mat4::from_translation((base - camera).as_vec3());
-                Some((model, shift * *pose, &[][..], 0.0, 1.0))
-            })
-            .collect();
-        let field = Mat4::from_translation((base - camera).as_vec3());
-        draws.push((ModelId::Airbase as usize, field, &[], 0.0, 1.0));
+                Some((model, field * *pose, &[][..], 0.0, 1.0))
+            }));
+        }
+        let monument = |model: ModelId, place: DVec3| {
+            let shift = Mat4::from_translation((place - camera).as_vec3());
+            (model as usize, shift, &[][..], 0.0, 1.0)
+        };
+        for (model, site) in [
+            (ModelId::MiladTower, &iran::MILAD),
+            (ModelId::AzadiTower, &iran::AZADI),
+        ] {
+            let ground = terrain::height(site.north, site.east);
+            draws.push(monument(model, DVec3::new(site.east, ground, -site.north)));
+        }
+        draws.push(monument(
+            ModelId::SpaceStation,
+            renderer::world_to_render(space::STATION),
+        ));
         draws.extend(frame.draws.iter().map(|draw| {
             let place = (draw.position - camera).as_vec3();
             let matrix = Mat4::from_rotation_translation(draw.rotation, place);
@@ -1092,7 +1284,8 @@ impl Renderer {
             let place = matrix.w_axis.truncate();
             let distance = place.length().max(1.0);
             let angle = model.radius / distance * zoom;
-            let visible = frustum.sees(place, model.radius) && angle > 0.0006;
+            let seen = globe::bend(place, camera.y);
+            let visible = frustum.sees(seen, model.radius) && angle > 0.0006;
             let level = level_for(angle, model.levels);
             let shadow_level = 1.min(model.levels - 1);
             if !visible {
@@ -1142,6 +1335,9 @@ impl Renderer {
     ) -> Vec<((i32, i32), usize, u32)> {
         let mut far = Vec::new();
         let first = ModelId::TreePine as usize;
+        if camera.y - self.ground_below(camera) > landscape::TREE_RANGE * 0.8 {
+            return far;
+        }
         for key in self.streamer.groves(camera) {
             let Some(cell) = self.groves.get(&key) else {
                 continue;
@@ -1151,7 +1347,7 @@ impl Renderer {
             let near = distance < 440.0 + CHUNK * 0.75;
             let radius = CHUNK * 0.75;
             if !near
-                && (!frustum.sees(place, radius as f32 + 60.0)
+                && (!frustum.sees(globe::bend(place, camera.y), radius as f32 + 60.0)
                     || self.land.hides(camera, cell.grove.centre, 90.0))
             {
                 self.stats.culled += 1;
@@ -1220,6 +1416,67 @@ impl Renderer {
         far
     }
 
+    /// Height of the land below the camera, or of the sea.
+    fn ground_below(&self, camera: DVec3) -> f64 {
+        terrain::height(-camera.z, camera.x).max(0.0)
+    }
+
+    /// Districts in view with the number of buildings to draw, and those that
+    /// cast shadows close by.
+    fn collect_houses(&mut self, camera: DVec3, frustum: &Frustum) -> [Vec<((i32, i32), u32)>; 2] {
+        let range = self.detail.cities;
+        let mut out = [Vec::new(), Vec::new()];
+        if camera.y - self.ground_below(camera) > range {
+            return out;
+        }
+        for key in self.streamer.districts(camera, range) {
+            let Some(district) = self.districts.get(&key).filter(|d| d.count > 0) else {
+                continue;
+            };
+            let corner = DVec3::new(f64::from(key.0), 0.0, f64::from(key.1)) * DISTRICT;
+            let middle = f64::from(district.low + district.high) / 2.0;
+            let centre = corner + DVec3::new(DISTRICT / 2.0, middle, DISTRICT / 2.0);
+            let place = (centre - camera).as_vec3();
+            let distance = f64::from(place.length());
+            let radius = DISTRICT * 0.75 + f64::from(district.high - district.low) / 2.0;
+            if distance < 2_000.0 {
+                out[1].push((key, district.count));
+            }
+            if distance > range
+                || !frustum.sees(globe::bend(place, camera.y), radius as f32)
+                || self.land.hides(camera, centre, radius)
+            {
+                self.stats.culled += 1;
+                continue;
+            }
+            // Far away only the taller buildings stand out from the streets.
+            let keep = (1.35 - distance / range).clamp(0.3, 1.0);
+            let count = (f64::from(district.count) * keep).ceil() as u32;
+            self.stats.houses += count;
+            out[0].push((key, count));
+        }
+        out
+    }
+
+    /// Returns the number of draws and of triangles.
+    fn draw_houses(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        list: &[((i32, i32), u32)],
+    ) -> (u32, u64) {
+        let mut done = (0, 0);
+        for (key, count) in list {
+            let district = self.districts.get(key);
+            if let Some(houses) = district.and_then(|d| d.houses.as_ref()) {
+                pass.set_vertex_buffer(0, houses.slice(..));
+                pass.draw(0..30, 0..*count);
+                done.0 += 1;
+                done.1 += u64::from(*count) * 10;
+            }
+        }
+        done
+    }
+
     /// Renders one frame into `output`.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render(&mut self, frame: &Frame, output: &wgpu::TextureView, wait: bool) {
@@ -1230,7 +1487,7 @@ impl Renderer {
         if wait {
             self.preload(camera);
         }
-        let tiles = self.stream(camera, if wait { usize::MAX } else { 12 });
+        let tiles = self.stream(camera, if wait { usize::MAX } else { 24 });
         let frustum = Frustum::new(&frame.eye, aspect);
         let view = Mat4::from_quat(frame.eye.rotation.inverse());
         let view_proj = projection(frame.eye.fov, aspect) * view;
@@ -1242,6 +1499,7 @@ impl Renderer {
         self.collect_models(frame, &frustum, 0.95 / (frame.eye.fov * 0.5).tan() * 0.55);
         let mut cards: [Vec<[f32; 4]>; 3] = Default::default();
         let far_groves = self.collect_trees(camera, &frustum, &mut cards);
+        let [houses, shading_houses] = self.collect_houses(camera, &frustum);
         let [pines, oaks, shrubs] = &cards;
         let card_ranges = [
             0..pines.len() as u32,
@@ -1285,18 +1543,30 @@ impl Renderer {
                     f64::from(tile.high),
                     f64::from(size) / 2.0,
                 );
+            let sunk = bent_box(low, high, camera.y);
             let hidden = tile.high < -45.0
-                || !frustum.sees_box(low, high)
+                || !frustum.sees_box(sunk.0, sunk.1)
                 || self.land.hides(camera, centre, f64::from(size) * 0.7);
             if hidden {
                 self.stats.culled += 1;
                 continue;
             }
-            offsets.push([corner.x, corner.y, corner.z, 0.0]);
+            offsets.push([corner.x, corner.y, corner.z, key.step()]);
             visible.push(key);
         }
         self.stats.tiles = visible.len() as u32;
         self.tile_stream.write(&self.device, &self.queue, &offsets);
+
+        // District of the camera, and the camera inside it.
+        let district = (camera / DISTRICT).floor();
+        let inside = camera - district * DISTRICT;
+        let cell = [
+            district.x as f32,
+            district.z as f32,
+            inside.x as f32,
+            inside.z as f32,
+        ];
+        let position = camera.as_vec3();
 
         // Shadows: the subject, its surroundings, and the airfield.
         let subject = if frame.subject.distance(camera) < 80.0 {
@@ -1311,8 +1581,13 @@ impl Renderer {
         ]
         .map(|(centre, extent)| cascade(self.sun, centre, camera, extent, self.detail.shadows));
         for (matrix, (buffer, _)) in matrices.iter().zip(&self.cascades) {
-            self.queue
-                .write_buffer(buffer, 0, bytemuck::cast_slice(&matrix.to_cols_array()));
+            let m = matrix.to_cols_array_2d();
+            let place = [0.0, position.y, 0.0, 0.0];
+            self.queue.write_buffer(
+                buffer,
+                0,
+                bytemuck::cast_slice(&[m[0], m[1], m[2], m[3], cell, place]),
+            );
         }
 
         let (previous, last_camera) = self.previous.unwrap_or((view_proj, camera));
@@ -1320,7 +1595,6 @@ impl Renderer {
         let mut flashes = frame.flashes.clone();
         flashes.sort_by(|a, b| b.color.length().total_cmp(&a.color.length()));
         let flash = |i: usize| flashes.get(i).copied().unwrap_or_default();
-        let position = camera.as_vec3();
         let sun_color = self.sky.sun_color;
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
@@ -1344,6 +1618,35 @@ impl Renderer {
             }),
             light_color: std::array::from_fn(|i| flash(i).color.extend(0.0).to_array()),
             sh: self.sky.harmonics,
+            space: [
+                smooth(camera.y, 18_000.0, 90_000.0),
+                (globe::RADIUS / (globe::RADIUS + camera.y.max(0.0))).acos() as f32,
+                smooth(camera.y, 7_000.0, 15_000.0),
+                self.ground_below(camera) as f32,
+            ],
+            wrap: [
+                camera.x.rem_euclid(8_192.0) as f32,
+                camera.z.rem_euclid(8_192.0) as f32,
+                0.0,
+                0.0,
+            ],
+            window: [
+                self.land.near.centre.0 as f32,
+                self.land.near.centre.1 as f32,
+                (1.0 / WINDOW) as f32,
+                0.0,
+            ],
+            field: {
+                let airport = iran::nearest_airport(-camera.z, camera.x);
+                let (sin, cos) = airport.heading.to_radians().sin_cos();
+                [
+                    (airport.east - camera.x) as f32,
+                    (-airport.north - camera.z) as f32,
+                    sin as f32,
+                    cos as f32,
+                ]
+            },
+            cell,
         };
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -1409,6 +1712,12 @@ impl Renderer {
                 });
                 self.stats.triangles += self.draw_part(&mut pass, part, range.clone(), 1);
                 self.stats.draws += 1;
+            }
+            if index > 0 && !shading_houses.is_empty() {
+                pass.set_pipeline(&self.pipelines.city_shadow);
+                let (draws, triangles) = self.draw_houses(&mut pass, &shading_houses);
+                self.stats.draws += draws;
+                self.stats.triangles += triangles;
             }
         }
 
@@ -1477,12 +1786,19 @@ impl Renderer {
                     self.stats.draws += 1;
                 }
             }
+            if !houses.is_empty() {
+                pass.set_pipeline(&self.pipelines.city);
+                let (draws, triangles) = self.draw_houses(&mut pass, &houses);
+                self.stats.draws += draws;
+                self.stats.triangles += triangles;
+            }
             pass.set_pipeline(&self.pipelines.ocean);
-            pass.draw(0..384 * 250 * 6, 0..1);
+            pass.set_index_buffer(self.sea_indices.0.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.sea_indices.1, 0, 0..1);
             pass.set_pipeline(&self.pipelines.sky);
             pass.draw(0..3, 0..1);
             self.stats.draws += 2;
-            self.stats.triangles += 384 * 250 * 2;
+            self.stats.triangles += u64::from(self.sea_indices.1 / 3);
         }
 
         let t = &self.targets;
@@ -1609,10 +1925,41 @@ impl Renderer {
     }
 }
 
-/// Where the airbase model stands, in the render frame.
+/// Where the airbase model of the island stands, in the render frame.
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn airbase_position() -> DVec3 {
     use simulation::terrain::airbase;
     DVec3::new(airbase::EAST, airbase::ELEVATION, -airbase::NORTH)
+}
+
+/// Smooth step from 0 to 1.
+fn smooth(v: f64, start: f64, end: f64) -> f32 {
+    let t = ((v - start) / (end - start)).clamp(0.0, 1.0);
+    (t * t * (3.0 - 2.0 * t)) as f32
+}
+
+/// Box around a tile before and after the ground bends.
+fn bent_box(low: Vec3, high: Vec3, altitude: f64) -> (Vec3, Vec3) {
+    let (mut a, mut b) = (low, high);
+    for i in 0..8 {
+        let pick = |bit: usize, l: f32, h: f32| if i & bit == 0 { l } else { h };
+        let corner = vec3(
+            pick(1, low.x, high.x),
+            pick(2, low.y, high.y),
+            pick(4, low.z, high.z),
+        );
+        let p = globe::bend(corner, altitude);
+        (a, b) = (a.min(p), b.max(p));
+    }
+    (a, b)
+}
+
+/// Triangles of the polar grid of the sea; see `ocean.wgsl`.
+fn sea_indices() -> Vec<u32> {
+    (0..230_u32)
+        .flat_map(|ring| (0..320_u32).map(move |sector| ring * 321 + sector))
+        .flat_map(|i| [i, i + 321, i + 1, i + 1, i + 321, i + 322])
+        .collect()
 }
 
 fn begin<'e>(
@@ -1774,6 +2121,20 @@ mod tests {
             .validate(&module)
             .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(&source)));
         }
+    }
+
+    #[test]
+    fn the_ground_shader_knows_the_cities() {
+        let source = include_str!("shaders/terrain.wgsl");
+        for c in &iran::CITIES {
+            let line = format!(
+                "vec4f({:.1}, {:.1}, {:.1}, {:.1})",
+                c.east, -c.north, c.half_east, c.half_north
+            );
+            assert!(source.contains(&line), "{}: {line}", c.name);
+        }
+        let count = format!("CITY_COUNT = {};", iran::CITIES.len());
+        assert!(source.contains(&count));
     }
 
     #[test]

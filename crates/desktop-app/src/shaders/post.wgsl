@@ -17,14 +17,20 @@ fn place(uv: vec2f, z: f32) -> vec3f {
 }
 
 // Ambient occlusion from depth, at half resolution.
+// Middle of the texel whose depth is read. Pixels at half size lie exactly
+// between texels, where rounding errors would shade flat ground in bands.
+fn texel(uv: vec2f) -> vec2f { return (floor(uv * g.size.xy + 0.25) + 0.5) * g.size.zw; }
+
 @fragment fn fs_ssao(i: VOut) -> @location(0) vec4f {
-    let z = depth_at(i.uv);
+    let at = texel(i.uv);
+    let z = depth_at(at);
     let d = g.lens.w / max(z, 1e-9);
     if (z <= 0.0 || d > 900.0) { return vec4f(1.0); }
-    let p = place(i.uv, z);
-    let e = g.size.zw;
-    let px = place(i.uv + vec2f(e.x, 0.0), depth_at(i.uv + vec2f(e.x, 0.0))) - p;
-    let mx = p - place(i.uv - vec2f(e.x, 0.0), depth_at(i.uv - vec2f(e.x, 0.0)));
+    let p = place(at, z);
+    // Depth steps between neighbours are too coarse for a clean normal.
+    let e = 4.0 * g.size.zw;
+    let px = place(at + vec2f(e.x, 0.0), depth_at(at + vec2f(e.x, 0.0))) - p;
+    let mx = p - place(at - vec2f(e.x, 0.0), depth_at(at - vec2f(e.x, 0.0)));
     let py = place(i.uv + vec2f(0.0, e.y), depth_at(i.uv + vec2f(0.0, e.y))) - p;
     let my = p - place(i.uv - vec2f(0.0, e.y), depth_at(i.uv - vec2f(0.0, e.y)));
     let n = normalize(cross(select(my, py, dot(py, py) < dot(my, my)), select(mx, px, dot(px, px) < dot(mx, mx))));
@@ -35,7 +41,7 @@ fn place(uv: vec2f, z: f32) -> vec3f {
     for (var k = 0; k < 14; k++) {
         let r = sqrt((f32(k) + 0.5) / 14.0);
         let a = f32(k) * 2.399963 + turn;
-        let uv = i.uv + vec2f(cos(a) * g.size.w * g.size.x * 0.0 + cos(a) * g.size.y * g.size.z, sin(a)) * r * spread;
+        let uv = texel(i.uv + vec2f(cos(a) * g.size.y * g.size.z, sin(a)) * r * spread);
         let q = place(uv, max(depth_at(uv), 1e-9)) - p;
         let l = length(q);
         sum += max(dot(q / max(l, 1e-4), n) - 0.09, 0.0) * smoothstep(reach * 1.6, reach * 0.4, l);

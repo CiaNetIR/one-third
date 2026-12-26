@@ -24,7 +24,7 @@ fn width(state: vec4f) -> f32 { return select(1.75, 1.0, state.z > 0.5); }
     let k = width(v.state) * v.shape.x;
     let q = vec4f(c.x * k, c.y * k, c.z * v.shape.y, 1.0);
     let rel = vec3f(dot(v.r0, q), dot(v.r1, q), dot(v.r2, q));
-    return VOut(g.view_proj * vec4f(rel, 1.0), rel, v.r0, v.r1, v.r2, v.shape, v.state);
+    return VOut(g.view_proj * vec4f(bend_rigid(vec3f(v.r0.w, v.r1.w, v.r2.w), rel), 1.0), rel, v.r0, v.r1, v.r2, v.shape, v.state);
 }
 
 fn turbulence(p: vec3f) -> f32 { return textureSampleLevel(cloud_noise, tiled, p, 0.0).g; }

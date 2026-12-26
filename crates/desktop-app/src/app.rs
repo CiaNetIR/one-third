@@ -15,13 +15,19 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 use crate::assets;
 use crate::commands::Controls;
 use crate::desktop::Options;
-use crate::game::{Session, Start};
+use crate::game::Session;
 use crate::gpu::{open_device, plain_format, scaled};
 use crate::input::Input;
 use crate::menu::{Choice, Page, Screen, Settings};
+use crate::mission::Mission;
 use crate::overlay::{Align, WHITE};
 use crate::render::{Detail, Renderer};
 use crate::sound::Sound;
+use crate::splash::Splash;
+
+const TITLE: &str = "AIR DOMINION | فرمانروایی آسمان";
+/// Shortest time that the title is shown, in seconds.
+const TITLE_TIME: f32 = 2.5;
 
 struct Graphics {
     window: Arc<Window>,
@@ -31,18 +37,23 @@ struct Graphics {
     queue: wgpu::Queue,
     loading: Option<Receiver<Result<Renderer, String>>>,
     renderer: Option<Renderer>,
+    splash: Splash,
+    progress: Arc<assets::Progress>,
+    opened: Instant,
+    /// Share of the loading bar that is shown.
+    shown: f32,
 }
 
 impl Graphics {
     fn open(event_loop: &ActiveEventLoop, options: &Options) -> Result<Self, String> {
         let attributes = Window::default_attributes()
-            .with_title("AIR DOMINION - loading")
+            .with_title(TITLE)
             .with_inner_size(LogicalSize::new(1_600.0, 900.0))
             .with_min_inner_size(LogicalSize::new(640.0, 360.0))
             .with_fullscreen((!options.windowed).then_some(Fullscreen::Borderless(None)));
         let window = event_loop
             .create_window(attributes)
-            .map_err(|error| format!("The window could not be opened: {error}"))?;
+            .map_err(|error| format!("پنجرهٔ بازی باز نشد: {error}"))?;
         let window = Arc::new(window);
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
         let surface = instance
@@ -52,26 +63,29 @@ impl Graphics {
         let size = window.inner_size();
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
-            .ok_or("The graphics driver cannot draw into this window.")?;
+            .ok_or("کارت گرافیک نمی‌تواند در این پنجره رسم کند.")?;
         config.format = plain_format(&surface, &adapter, config.format);
         config.present_mode = wgpu::PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
 
+        let splash = Splash::new(&device, &queue, config.format);
+        let progress = Arc::new(assets::Progress::default());
+        let their_progress = Arc::clone(&progress);
         // Assets load on another thread, so that the window stays responsive.
         let (sender, receiver) = channel();
         let (their_device, their_queue) = (device.clone(), queue.clone());
         let format = config.format;
         let extent = scaled((config.width, config.height), options.scale);
         std::thread::spawn(move || {
-            let renderer = assets::folder().and_then(|folder| {
+            let renderer = assets::Store::open().and_then(|store| {
                 Renderer::new(
-                    their_device,
-                    their_queue,
+                    (their_device, their_queue),
                     format,
                     extent,
-                    &folder,
+                    &store,
                     Detail::DESKTOP,
+                    &their_progress,
                 )
             });
             // The window may have been closed in the meantime.
@@ -85,6 +99,10 @@ impl Graphics {
             queue,
             loading: Some(receiver),
             renderer: None,
+            splash,
+            progress,
+            opened: Instant::now(),
+            shown: 0.0,
         })
     }
 
@@ -112,26 +130,12 @@ impl Graphics {
             return;
         };
         let view = texture.texture.create_view(&Default::default());
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("loading"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.02,
-                        g: 0.035,
-                        b: 0.06,
-                        a: 1.0,
-                    }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        self.queue.submit([encoder.finish()]);
+        self.shown += (self.progress.share() - self.shown) * 0.08;
+        let time = self.opened.elapsed().as_secs_f32();
+        let size = (self.config.width, self.config.height);
+        let state = (self.shown, time);
+        self.splash
+            .draw(&self.device, &self.queue, &view, size, state);
         texture.present();
     }
 }
@@ -162,8 +166,9 @@ pub(crate) fn run(options: Options) -> Result<(), String> {
         settings: Settings {
             difficulty: 1,
             scale: options.scale,
+            mission: Mission::default(),
         },
-        session: Session::new(options.seed, 0.4, Start::Demo),
+        session: Session::preview(&Mission::default(), options.seed),
         options,
         graphics: None,
         input: Input::new(),
@@ -208,12 +213,11 @@ impl App {
         }
     }
 
-    fn choose(&mut self, choice: Choice, event_loop: &ActiveEventLoop) {
-        let start = match choice {
-            Choice::Runway => Start::Runway,
-            Choice::Air => Start::Air,
+    fn choose(&mut self, choice: Choice, by: i32, event_loop: &ActiveEventLoop) {
+        match choice {
+            Choice::Start => {}
             Choice::ToMain => {
-                self.session = Session::new(self.options.seed, 0.4, Start::Demo);
+                self.session = Session::preview(&self.settings.mission, self.options.seed);
                 self.menu = Some(Screen::new(Page::Main));
                 return;
             }
@@ -222,15 +226,19 @@ impl App {
                 self.capture_pointer(true);
                 return;
             }
-            Choice::Difficulty => return self.settings.next_difficulty(),
-            Choice::Resolution => return self.settings.next_scale(),
             Choice::Quit => return event_loop.exit(),
-        };
+            setting => {
+                if self.settings.adjust(setting, by) {
+                    self.session = Session::preview(&self.settings.mission, self.options.seed);
+                }
+                return;
+            }
+        }
         self.missions += 1;
         let seed = self.options.seed.wrapping_add(self.missions * 101);
-        self.session = Session::new(seed, self.settings.difficulty(), start);
-        self.input
-            .set_throttle(if start == Start::Air { 0.8 } else { 0.0 });
+        let difficulty = self.settings.difficulty();
+        self.session = Session::launch(&self.settings.mission, seed, difficulty);
+        self.input.set_throttle(self.session.first_throttle());
         self.menu = None;
         self.capture_pointer(true);
     }
@@ -248,15 +256,16 @@ impl App {
         }
         self.show_stats ^= self.input.hit(KeyCode::F3);
         self.input.mouse_flight ^= self.input.hit(KeyCode::KeyN);
-        let height = graphics.config.height as f32;
+        let (width, height) = (graphics.config.width, graphics.config.height);
+        let size = vec2(width as f32, height as f32);
         let menu = self.input.menu();
         let click = self.input.click();
         if let Some(mut screen) = self.menu {
             let pointer = self.pointer.filter(|_| self.pointer_moved || click);
-            let choice = screen.update(menu, pointer, click, height, &self.settings);
+            let choice = screen.update(menu, pointer, click, size, &self.settings);
             self.menu = Some(screen);
-            if let Some(choice) = choice {
-                self.choose(choice, event_loop);
+            if let Some((choice, by)) = choice {
+                self.choose(choice, by, event_loop);
             }
         } else if menu.back {
             self.menu = Some(Screen::new(Page::Pause));
@@ -281,11 +290,7 @@ impl App {
         }
         drop(synth);
         if self.menu.is_none() && self.session.is_over() {
-            let world = &self.session.world;
-            self.menu = Some(Screen::new(Page::Over {
-                score: world.score(),
-                kills: world.kills(),
-            }));
+            self.menu = Some(Screen::new(Page::Over(self.session.result())));
             self.capture_pointer(false);
         }
         self.input.finish();
@@ -383,11 +388,17 @@ impl ApplicationHandler for App {
                     return;
                 };
                 if let Some(loading) = &graphics.loading {
-                    match loading.try_recv() {
+                    // The title stays long enough to be read.
+                    let early = graphics.opened.elapsed().as_secs_f32() < TITLE_TIME;
+                    let result = if early {
+                        Err(TryRecvError::Empty)
+                    } else {
+                        loading.try_recv()
+                    };
+                    match result {
                         Ok(Ok(renderer)) => {
                             graphics.renderer = Some(renderer);
                             graphics.loading = None;
-                            graphics.window.set_title("AIR DOMINION");
                         }
                         Ok(Err(error)) => return self.fail(event_loop, error),
                         Err(TryRecvError::Empty) => {
@@ -396,7 +407,7 @@ impl ApplicationHandler for App {
                             return;
                         }
                         Err(TryRecvError::Disconnected) => {
-                            let error = "The assets could not be loaded.".to_owned();
+                            let error = "فایل‌های بازی بارگذاری نشد.".to_owned();
                             return self.fail(event_loop, error);
                         }
                     }

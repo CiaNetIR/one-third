@@ -1,16 +1,21 @@
 //! Pictures without a window: staged moments of real simulated flights.
 
+use std::path::Path;
+
 use audio::Synth;
-use glam::{DVec3, Vec3, dvec3, vec3};
+use flight_model::FlightState;
+use glam::{DQuat, DVec3, Vec3, dvec3, vec3};
 use renderer::world_to_render;
-use simulation::{Event, World};
+use simulation::{Craft, Event, World, iran, terrain};
 
 use crate::commands::Controls;
 use crate::desktop::Options;
 use crate::game::{Session, Start, View, look_along};
 use crate::gpu::open_device;
 use crate::menu::{Page, Screen, Settings};
+use crate::mission::{Mission, Mode};
 use crate::render::{Detail, Eye, Renderer, airbase_position};
+use crate::splash::Splash;
 use crate::touch::Flow;
 
 const FRAME: f64 = 1.0 / 60.0;
@@ -22,9 +27,17 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
         .screenshot
         .as_ref()
         .ok_or("no file name was given")?;
-    let mut session = stage(&options.scene, options.seed)?;
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
     let (_, device, queue) = open_device(&instance, None)?;
+    let target = crate::gpu::target(&device, options.size, FORMAT, 1, 1);
+    let view = crate::gpu::view(&target);
+    if options.scene.ends_with("loading") {
+        let mut splash = Splash::new(&device, &queue, FORMAT);
+        splash.draw(&device, &queue, &view, options.size, (0.64, 2.0));
+        let pixels = read_back((&device, &queue), &target, options.size)?;
+        return save(path, &pixels, options.size);
+    }
+    let mut session = stage(&options.scene, options.seed)?;
     let phone = options.scene.starts_with("touch");
     let detail = if phone {
         Detail::PHONE
@@ -42,10 +55,10 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
     if phone && options.scene != "touch-menu" {
         flow.play(std::mem::replace(&mut session, stage("menu", 1)?), 1.0);
     }
-    let folder = crate::assets::folder()?;
-    let mut renderer = Renderer::new(device, queue, FORMAT, options.size, &folder, detail)?;
-    let target = crate::gpu::target(renderer.device(), options.size, FORMAT, 1, 1);
-    let view = crate::gpu::view(&target);
+    let store = crate::assets::Store::open()?;
+    let progress = crate::assets::Progress::default();
+    let gpu = (device, queue);
+    let mut renderer = Renderer::new(gpu, FORMAT, options.size, &store, detail, &progress)?;
     let picture = |session: &Session, flow: &Flow| {
         if phone {
             return flow.frame(options.size);
@@ -56,6 +69,7 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
             let settings = Settings {
                 difficulty: 1,
                 scale: 1.0,
+                mission: Mission::default(),
             };
             Screen::new(Page::Main).draw(&mut frame.overlay, options.size, &settings);
         }
@@ -80,32 +94,28 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
         stats.trees,
         stats.culled
     ));
-    let pixels = read_back(&renderer, &target, options.size)?;
-    image::save_buffer(
-        path,
-        &pixels,
-        options.size.0,
-        options.size.1,
-        image::ExtendedColorType::Rgb8,
-    )
-    .map_err(|error| format!("{}: {error}", path.display()))
+    let pixels = read_back((renderer.device(), renderer.queue()), &target, options.size)?;
+    save(path, &pixels, options.size)
+}
+
+fn save(path: &Path, pixels: &[u8], (width, height): (u32, u32)) -> Result<(), String> {
+    image::save_buffer(path, pixels, width, height, image::ExtendedColorType::Rgb8)
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn read_back(
-    renderer: &Renderer,
+    (device, queue): (&wgpu::Device, &wgpu::Queue),
     texture: &wgpu::Texture,
     (width, height): (u32, u32),
 ) -> Result<Vec<u8>, String> {
     let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = renderer.device().create_buffer(&wgpu::BufferDescriptor {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("picture"),
         size: u64::from(stride) * u64::from(height),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let mut encoder = renderer
-        .device()
-        .create_command_encoder(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
@@ -118,7 +128,7 @@ fn read_back(
         },
         texture.size(),
     );
-    renderer.queue().submit([encoder.finish()]);
+    queue.submit([encoder.finish()]);
     let (sender, receiver) = std::sync::mpsc::channel();
     buffer
         .slice(..)
@@ -126,8 +136,7 @@ fn read_back(
             // The receiver lives until the result arrives.
             let _ = sender.send(result);
         });
-    renderer
-        .device()
+    device
         .poll(wgpu::PollType::Wait)
         .map_err(|error| error.to_string())?;
     receiver
@@ -174,6 +183,26 @@ fn fly(session: &mut Session, mut pilot: impl FnMut(&Session) -> Option<Controls
     }
 }
 
+/// A peaceful flight that starts in the air at a place of the Iran map, given
+/// its height over the ground, course in degrees and speed.
+fn aloft(
+    craft: Craft,
+    (north, east): (f64, f64),
+    height: f64,
+    (course, speed): (f64, f64),
+    seed: u32,
+) -> Session {
+    let north = iran::NORTH + north;
+    let attitude = DQuat::from_rotation_z(f64::to_radians(course));
+    let state = FlightState {
+        position: dvec3(north, east, -terrain::height(north, east).max(0.0) - height),
+        velocity: attitude * DVec3::X * speed,
+        attitude,
+        ..FlightState::default()
+    };
+    Session::with_world(World::free_at(craft, state, seed), Start::Air)
+}
+
 /// Commands that hold a bank and climb angle with full afterburner.
 fn hold(session: &Session, bank: f64, climb: f64, throttle: f64) -> Controls {
     let player = session.world.player();
@@ -211,8 +240,45 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
             Session::new(seed, 0.4, Start::Runway)
         }
         "combat" => return Ok(combat(seed)),
+        "tehran" => aloft(
+            Craft::Airliner,
+            (53_100.0, -30_100.0),
+            230.0,
+            (316.0, 130.0),
+            seed,
+        ),
+        "damavand" => aloft(
+            Craft::Fighter,
+            (53_000.0, -19_000.0),
+            1_900.0,
+            (30.0, 240.0),
+            seed,
+        ),
+        "airport" => Session::launch(
+            &Mission {
+                mode: Mode::Airliner,
+                ..Mission::default()
+            },
+            seed,
+            0.4,
+        ),
+        "station" => {
+            let mission = Mission {
+                mode: Mode::Space,
+                airborne: true,
+                ..Mission::default()
+            };
+            Session::launch(&mission, seed, 0.4)
+        }
+        "edge" => aloft(
+            Craft::Spacecraft,
+            (20_000.0, -20_000.0),
+            88_000.0,
+            (0.0, 1_500.0),
+            seed,
+        ),
         "menu" | "touch-menu" => {
-            let mut session = Session::new(seed, 0.4, Start::Demo);
+            let mut session = Session::preview(&Mission::default(), seed);
             fly(&mut session, |s| (s.time() < 4.0).then(Controls::default));
             return Ok(session);
         }
@@ -236,6 +302,28 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
                 vec3(0.8, 0.5, 2.0),
                 0.82,
             ));
+        }
+        "tehran" | "damavand" => {
+            fly(&mut session, |s| {
+                (s.time() < 1.5).then(|| hold(s, 0.0, 0.0, 0.6))
+            });
+        }
+        "edge" => fly(&mut session, |s| (s.time() < 1.5).then(Controls::default)),
+        "airport" => {
+            fly(&mut session, |s| (s.time() < 1.0).then(Controls::default));
+            session.fixed_eye = Some(watch(
+                &session,
+                vec3(-34.0, 5.0, -44.0),
+                vec3(6.0, 2.0, 4.0),
+                0.8,
+            ));
+        }
+        "station" => {
+            fly(&mut session, |s| (s.time() < 34.0).then(Controls::default));
+            let ship = world_to_render(session.world.player().state().position);
+            let port = world_to_render(simulation::space::STATION);
+            let eye = ship + dvec3(-22.0, 13.0, 34.0);
+            session.fixed_eye = Some(fixed(eye, port.lerp(ship, 0.55) - DVec3::Y * 14.0, 0.95));
         }
         "takeoff" | "touch" => takeoff(&mut session, 12.0),
         "airbase" => {

@@ -30,7 +30,7 @@ struct VOut {
     o.uv = v.uv;
     o.ao = v.color.r;
     o.extra = v.extra;
-    o.clip = g.view_proj * vec4f(o.rel, 1.0);
+    o.clip = g.view_proj * vec4f(bend_rigid(vec3f(v.r0.w, v.r1.w, v.r2.w), o.rel), 1.0);
     return o;
 }
 
@@ -52,7 +52,7 @@ struct IIn { @location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) u
     o.ao = 1.0;
     // Fade with the dither pattern where it takes over from the mesh.
     o.extra = vec4f(0.0, 1.0 - smoothstep(380.0, 440.0, length(base)), 0.0, 0.0);
-    o.clip = g.view_proj * vec4f(o.rel, 1.0);
+    o.clip = g.view_proj * vec4f(bend_rigid(base, o.rel), 1.0);
     return o;
 }
 
@@ -77,7 +77,9 @@ fn surface(i: VOut, front: bool, impostor: bool) -> Surface {
     let gy = dpdy(i.uv) + vec2f(0.0, 1e-6);
     let tex = fetch(albedo_map, i.uv, gx, gy);
     let orm = fetch(orm_map, i.uv, gx, gy);
-    let t = fetch(normal_map, i.uv, gx, gy).xyz * 2.0 - 1.0;
+    // Compressed normal maps hold two components.
+    let flat_ = fetch(normal_map, i.uv, gx, gy).xy * 2.0 - 1.0;
+    let t = vec3f(flat_, sqrt(max(1.0 - dot(flat_, flat_), 0.0025)));
     if (ALPHA_TEST) {
         let width = max(length(fwidth(i.uv)) * 60.0, 0.0);
         if (tex.a < m.params.z / (1.0 + 0.35 * min(width, 2.0)) || i.extra.y > dither(i.clip.xy) + 0.001) { discard; }

@@ -9,14 +9,18 @@ use std::sync::{Arc, Mutex, mpsc};
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Vec3, vec3};
 use half::f16;
-use simulation::terrain;
+use simulation::{city, iran, terrain};
 
 use crate::sky::parallel;
 
-/// Side of the world covered by the land map and the tile tree, in metres.
-pub(crate) const LAND_SIZE: f64 = 81_920.0;
-/// Resolution of the land map.
-pub(crate) const LAND_MAP: u32 = 2_048;
+/// Side of the tile tree in metres. It covers the training island and Iran.
+pub(crate) const ROOT_SIZE: f64 = 655_360.0;
+/// Centre of the tile tree.
+pub(crate) const ROOT: (f64, f64) = (0.0, -163_840.0);
+/// Side of the area around the camera that the fine land map covers.
+pub(crate) const WINDOW: f64 = 81_920.0;
+/// Resolution of the land map of the whole tree.
+pub(crate) const FAR_MAP: u32 = 1_024;
 /// Quads along one side of a terrain tile.
 const QUADS: usize = 48;
 const SMALLEST_TILE: f64 = 320.0;
@@ -24,31 +28,133 @@ const SMALLEST_TILE: f64 = 320.0;
 pub(crate) const CHUNK: f64 = 512.0;
 /// Distance at which trees disappear, in metres.
 pub(crate) const TREE_RANGE: f64 = 9_000.0;
+/// Side of one district of a city, a whole number of blocks.
+pub(crate) const DISTRICT: f64 = 800.0;
 
 /// Height of the ground at render coordinates.
 pub(crate) fn ground(x: f64, z: f64) -> f64 {
     terrain::height(-z, x)
 }
 
-/// Heights and soft sun shadows of the whole map.
+/// How green the land is, from 0 in a desert to 1 in a rain forest.
+///
+/// Clouds from the Caspian Sea rain out on the north side of the Alborz, and
+/// oaks grow in the Zagros. The rest of Iran is dry.
+pub(crate) fn greenery(x: f64, z: f64) -> f64 {
+    let (north, east) = (-z, x);
+    if !iran::contains(north, east) {
+        return 1.0;
+    }
+    let (n, e) = (north - iran::NORTH, east);
+    let here = iran::broad_height(north, east);
+    let mut wet = 0.0_f64;
+    if n > 38_000.0 {
+        for (dn, de) in [(1.0, 0.0), (0.8, 0.6), (0.8, -0.6)] {
+            let mut barrier = 0.0_f64;
+            for k in 1..=14 {
+                let step = 2_400.0 * f64::from(k);
+                let h = iran::broad_height(north + dn * step, east + de * step);
+                barrier = barrier.max(h - here);
+                if h < 0.0 {
+                    // Only the big lake in the north brings rain.
+                    let rain = 1.0 - (barrier - 350.0).max(0.0) / 500.0;
+                    wet = wet.max(rain * (1.35 - step / 34_000.0));
+                    break;
+                }
+            }
+        }
+    }
+    // Distance from the axis of the Zagros, from the north-west to the south.
+    let along = ((60_000.0 - n) * 0.8 + (e + 92_000.0) * 0.6).clamp(0.0, 140_000.0);
+    let off = (60_000.0 - along * 0.8 - n).hypot(-92_000.0 + along * 0.6 - e);
+    let oaks = 0.30 * (1.0 - off / 22_000.0).clamp(0.0, 1.0);
+    let gardens = 0.30 * iran::city_weight(north, east);
+    wet.clamp(0.0, 1.0).max(oaks).max(gardens).max(0.06)
+}
+
+/// Size of the map of the whole Earth.
+pub(crate) const EARTH_MAP: (u32, u32) = (512, 256);
+
+/// Heights of the whole Earth in metres, from the north pole down.
+pub(crate) fn earth() -> Vec<f16> {
+    iran::decode(include_str!("earth.b64"))
+        .into_iter()
+        .map(|byte| f16::from_f64(iran::metres(byte)))
+        .collect()
+}
+
+/// Heights and soft sun shadows of a square of land.
 pub(crate) struct LandMap {
+    side: usize,
+    span: f64,
+    /// Centre in render coordinates.
+    pub(crate) centre: (f64, f64),
     heights: Vec<f32>,
-    /// Height and sun visibility as half floats.
+    /// Half floats: height and sun visibility, and in the map of the whole tree
+    /// also how green the land is, and a spare value.
     pub(crate) texels: Vec<f16>,
 }
 
 impl LandMap {
-    pub(crate) fn new(sun: Vec3) -> Self {
-        let n = LAND_MAP as usize;
-        let step = LAND_SIZE / n as f64;
+    /// Map of the whole tile tree.
+    pub(crate) fn far(sun: Vec3) -> Self {
+        let mut map = Self::new(sun, ROOT, ROOT_SIZE, FAR_MAP);
+        let side = map.side;
+        let step = ROOT_SIZE / side as f64;
+        let mut green = vec![0.0_f32; side * side];
+        parallel(&mut green, side, |row, line| {
+            let z = ROOT.1 + (row as f64 + 0.5) * step - ROOT_SIZE / 2.0;
+            for (column, out) in line.iter_mut().enumerate() {
+                let x = ROOT.0 + (column as f64 + 0.5) * step - ROOT_SIZE / 2.0;
+                *out = greenery(x, z) as f32;
+            }
+        });
+        map.texels = map
+            .texels
+            .chunks_exact(2)
+            .zip(&green)
+            .flat_map(|(texel, green)| [texel[0], texel[1], f16::from_f32(*green), f16::ONE])
+            .collect();
+        map
+    }
+
+    /// Fine map that covers nothing, until the first real one arrives.
+    pub(crate) fn empty() -> Self {
+        Self {
+            side: 0,
+            span: WINDOW,
+            centre: (1e9, 1e9),
+            heights: Vec::new(),
+            texels: Vec::new(),
+        }
+    }
+
+    /// Fine map around a point.
+    pub(crate) fn near(sun: Vec3, camera: DVec3, side: u32) -> Self {
+        Self::new(sun, Self::anchor(camera), WINDOW, side)
+    }
+
+    /// Centre of the fine map for a camera; it moves in large steps.
+    pub(crate) fn anchor(camera: DVec3) -> (f64, f64) {
+        let snap = |v: f64| (v / 8_192.0).round() * 8_192.0;
+        (snap(camera.x), snap(camera.z))
+    }
+
+    fn new(sun: Vec3, centre: (f64, f64), span: f64, side: u32) -> Self {
+        let n = side as usize;
+        let step = span / n as f64;
         let mut heights = vec![0.0_f32; n * n];
         parallel(&mut heights, n, |row, line| {
-            let z = (row as f64 + 0.5) * step - LAND_SIZE / 2.0;
+            let z = centre.1 + (row as f64 + 0.5) * step - span / 2.0;
             for (column, out) in line.iter_mut().enumerate() {
-                *out = ground((column as f64 + 0.5) * step - LAND_SIZE / 2.0, z) as f32;
+                let x = centre.0 + (column as f64 + 0.5) * step - span / 2.0;
+                *out = ground(x, z) as f32;
             }
         });
         let mut map = Self {
+            side: n,
+            span,
+            centre,
             heights,
             texels: Vec::new(),
         };
@@ -56,16 +162,16 @@ impl LandMap {
         parallel(&mut lit, n, |row, line| {
             for (column, out) in line.iter_mut().enumerate() {
                 let here = map.heights[row * n + column].max(0.0) + 3.0;
-                let (mut distance, mut light) = (60.0_f32, 1.0_f32);
+                let (mut distance, mut light) = (60.0_f32.max(step as f32 * 0.8), 1.0_f32);
                 while distance < 9_000.0 {
                     let up = here + distance * sun.y / sun.x.hypot(sun.z);
-                    if up > 2_600.0 {
+                    if up > 3_700.0 {
                         break;
                     }
                     let flat = distance / sun.x.hypot(sun.z) / step as f32;
                     let x = column as f32 + sun.x * flat;
                     let y = row as f32 + sun.z * flat;
-                    let gap = up - map.texel(x as i32, y as i32);
+                    let gap = up - map.texel(x as i32, y as i32).unwrap_or(-90.0);
                     light = light.min((0.5 + gap / (distance * 0.045)).clamp(0.0, 1.0));
                     distance *= 1.13;
                 }
@@ -81,16 +187,33 @@ impl LandMap {
         map
     }
 
-    fn texel(&self, x: i32, y: i32) -> f32 {
-        let n = LAND_MAP as i32;
-        if x < 0 || y < 0 || x >= n || y >= n {
-            return -90.0;
-        }
-        self.heights[(y * n + x) as usize]
+    fn texel(&self, x: i32, y: i32) -> Option<f32> {
+        let n = self.side as i32;
+        let inside = x >= 0 && y >= 0 && x < n && y < n;
+        inside.then(|| self.heights[(y * n + x) as usize])
     }
 
+    /// Height at a position in the render frame, if the map covers it.
+    fn height(&self, x: f64, z: f64) -> Option<f32> {
+        let scale = self.side as f64 / self.span;
+        let at = |v: f64| ((v + self.span / 2.0) * scale).floor() as i32;
+        self.texel(at(x - self.centre.0), at(z - self.centre.1))
+    }
+}
+
+/// The fine and the coarse land map together.
+pub(crate) struct Land {
+    pub(crate) near: LandMap,
+    pub(crate) far: LandMap,
+}
+
+impl Land {
     /// Whether terrain hides a sphere from the camera.
     pub(crate) fn hides(&self, camera: DVec3, centre: DVec3, radius: f64) -> bool {
+        // Nothing on the ground hides anything from above the highest summit.
+        if camera.y > 4_000.0 {
+            return false;
+        }
         let target = centre + DVec3::Y * radius;
         let span = target - camera;
         let distance = span.length();
@@ -98,16 +221,16 @@ impl LandMap {
             return false;
         }
         let steps = (distance / 90.0).clamp(8.0, 90.0) as i32;
-        let scale = f64::from(LAND_MAP) / LAND_SIZE;
         (1..steps).any(|i| {
             let t = f64::from(i) / f64::from(steps);
             if t * distance > distance - radius * 1.5 {
                 return false;
             }
             let p = camera + span * t;
-            let at = |v: f64| ((v + LAND_SIZE / 2.0) * scale) as i32;
+            let height = self.near.height(p.x, p.z);
+            let height = height.or_else(|| self.far.height(p.x, p.z));
             // Margin for the width of the object across the ray.
-            f64::from(self.texel(at(p.x), at(p.z))) > p.y + 12.0 + radius * t * 0.4
+            f64::from(height.unwrap_or(-90.0)) > p.y + 12.0 + radius * t * 0.4
         })
     }
 }
@@ -122,22 +245,39 @@ pub(crate) struct TileKey {
 
 impl TileKey {
     fn size(self) -> f64 {
-        LAND_SIZE / f64::from(1 << self.level)
+        ROOT_SIZE / f64::from(1 << self.level)
     }
 
     /// Corner with the smallest x and z.
     pub(crate) fn corner(self) -> DVec3 {
         let size = self.size();
         DVec3::new(
-            f64::from(self.x) * size - LAND_SIZE / 2.0,
+            ROOT.0 + f64::from(self.x) * size - ROOT_SIZE / 2.0,
             0.0,
-            f64::from(self.z) * size - LAND_SIZE / 2.0,
+            ROOT.1 + f64::from(self.z) * size - ROOT_SIZE / 2.0,
         )
     }
 
     /// Side length in metres.
     pub(crate) fn span(self) -> f32 {
         self.size() as f32
+    }
+
+    /// Distance between two vertices in metres.
+    pub(crate) fn step(self) -> f32 {
+        (self.size() / QUADS as f64) as f32
+    }
+
+    /// Whether the camera has left the tile so far behind that neither it nor
+    /// its siblings are in use.
+    pub(crate) fn is_far(self, camera: DVec3) -> bool {
+        let (size, corner) = (self.size(), self.corner());
+        let gap = |v: f64, low: f64| (low - v).max(v - low - size).max(0.0);
+        self.level > 3
+            && gap(camera.x, corner.x)
+                .hypot(gap(camera.z, corner.z))
+                .hypot((camera.y - 4_000.0).max(0.0))
+                > size * 6.0
     }
 
     fn children(self) -> [Self; 4] {
@@ -149,12 +289,12 @@ impl TileKey {
     }
 }
 
-/// Terrain vertex relative to the tile corner.
+/// Terrain vertex; its place in the tile follows from its number.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct GroundVertex {
-    position: [f32; 3],
-    normal: [f32; 3],
+    height: f32,
+    normal: [i8; 4],
 }
 
 /// Geometry of one tile.
@@ -183,12 +323,11 @@ fn build_tile(key: TileKey) -> TileMesh {
         let dx = heights[i + 1] - heights[i - 1];
         let dz = heights[i + m] - heights[i - m];
         GroundVertex {
-            position: [
-                (x as f64 * step) as f32,
-                at(x, z) - drop,
-                (z as f64 * step) as f32,
-            ],
-            normal: vec3(-dx, 2.0 * step as f32, -dz).normalize().to_array(),
+            height: at(x, z) - drop,
+            normal: {
+                let n = vec3(-dx, 2.0 * step as f32, -dz).normalize() * 127.0;
+                [n.x.round() as i8, n.y.round() as i8, n.z.round() as i8, 0]
+            },
         }
     };
     for z in 0..n {
@@ -285,31 +424,107 @@ fn patches(x: f64, z: f64) -> f64 {
     near * (1.0 - v) + far * v
 }
 
-/// Whether trees may grow here: not on the airfield or under the approach.
+/// Whether trees must not grow here: on airfields, under approaches and on
+/// streets and building plots.
 fn is_clear(x: f64, z: f64) -> bool {
-    let along = -z - terrain::airbase::NORTH;
-    let across = x - terrain::airbase::EAST;
-    let airfield = (-2_150.0..2_050.0).contains(&along) && (-190.0..660.0).contains(&across);
+    let (north, east) = (-z, x);
+    let (along, across) = iran::nearest_airport(north, east).local(north, east);
+    let airfield = (-2_150.0..2_050.0).contains(&along) && (-300.0..660.0).contains(&across);
     let runway_ends = along.abs() < 5_200.0 && across.abs() < 130.0;
-    airfield || runway_ends
+    if airfield || runway_ends {
+        return true;
+    }
+    let block = |v: f64| (v / city::BLOCK).floor() as i64;
+    city::is_built_up(block(north), block(east)) && !in_park(north, east)
+}
+
+/// Whether a position lies in a block without buildings, off the street.
+fn in_park(north: f64, east: f64) -> bool {
+    let block = |v: f64| (v / city::BLOCK).floor();
+    let (n, e) = (block(north), block(east));
+    let inside = |v: f64| {
+        let v = v.rem_euclid(city::BLOCK);
+        (city::HALF_AVENUE..city::BLOCK - city::HALF_AVENUE).contains(&v)
+    };
+    inside(north) && inside(east) && city::buildings(n as i64, e as i64).next().is_none()
+}
+
+/// Buildings of one district as the shader reads them, tallest first.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct House {
+    /// Centre east and south of the corner of the district, foot and roof.
+    place: [f32; 4],
+    /// Half size to the east and south, and the look.
+    shape: [f32; 3],
+    /// Indices of the district, 16 bits each.
+    district: u32,
+}
+
+/// Buildings of one square of a city.
+pub(crate) struct District {
+    pub(crate) houses: Vec<House>,
+    pub(crate) low: f32,
+    pub(crate) high: f32,
+}
+
+fn build_district(cx: i32, cz: i32) -> District {
+    let blocks = (DISTRICT / city::BLOCK) as i64;
+    let (corner_x, corner_z) = (f64::from(cx) * DISTRICT, f64::from(cz) * DISTRICT);
+    let mut houses = Vec::new();
+    let (mut low, mut high) = (f32::MAX, f32::MIN);
+    for row in 0..blocks {
+        for column in 0..blocks {
+            let north = -(i64::from(cz) + 1) * blocks + row;
+            let east = i64::from(cx) * blocks + column;
+            for b in city::buildings(north, east) {
+                low = low.min(b.foot as f32);
+                high = high.max(b.roof as f32);
+                houses.push(House {
+                    place: [
+                        (b.east - corner_x) as f32,
+                        (-b.north - corner_z) as f32,
+                        b.foot as f32,
+                        b.roof as f32,
+                    ],
+                    shape: [b.half_east as f32, b.half_north as f32, b.look as f32],
+                    district: ((cx + 32_768) as u32) << 16 | (cz + 32_768) as u32,
+                });
+            }
+        }
+    }
+    // Any prefix holds the buildings that matter most from afar.
+    let tall = |h: &House| h.place[3] - h.place[2];
+    houses.sort_by(|a, b| tall(b).total_cmp(&tall(a)));
+    District { houses, low, high }
 }
 
 fn build_grove(cx: i32, cz: i32) -> Grove {
     let corner = DVec3::new(f64::from(cx) * CHUNK, 0.0, f64::from(cz) * CHUNK);
     let mut trees: [Vec<Tree>; 3] = Default::default();
     let mut height = 0.0;
+    let green = {
+        let at = |dx: f64, dz: f64| greenery(corner.x + dx * CHUNK, corner.z + dz * CHUNK);
+        [at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0)]
+    };
     for i in 0..1_500_i64 {
         let (x, z) = (
             corner.x + random(i64::from(cx) * 7_919 + i, i64::from(cz), 1) * CHUNK,
             corner.z + random(i64::from(cx) * 7_919 + i, i64::from(cz), 2) * CHUNK,
         );
         let cover = 0.62 * patches(x / 640.0, z / 640.0) + 0.38 * patches(x / 170.0, z / 170.0);
-        let chance = ((cover - 0.44) * 6.5).clamp(0.035, 1.0);
+        let (u, v) = ((x - corner.x) / CHUNK, (z - corner.z) / CHUNK);
+        let near = green[0] * (1.0 - u) + green[1] * u;
+        let far = green[2] * (1.0 - u) + green[3] * u;
+        let green = near * (1.0 - v) + far * v;
+        let lush = ((green - 0.15) / 0.75).clamp(0.0, 1.0);
+        let forest = ((cover - 0.44) * 6.5).clamp(0.035, 1.0);
+        let chance = (forest * lush).max(0.10 * green);
         if random(i, i64::from(cx) * 31 + i64::from(cz), 3) > chance || is_clear(x, z) {
             continue;
         }
         let y = ground(x, z);
-        if !(6.5..1_350.0).contains(&y) {
+        if !(6.5..1_600.0).contains(&y) {
             continue;
         }
         let slope = (ground(x + 6.0, z) - y).hypot(ground(x, z + 6.0) - y) / 6.0;
@@ -318,9 +533,10 @@ fn build_grove(cx: i32, cz: i32) -> Grove {
         }
         let pick = random(i, i64::from(cz) * 57 + i64::from(cx), 4);
         let highland = (y / 700.0).clamp(0.0, 1.0);
-        let kind = if pick < 0.20 {
+        let shrubs = 0.20 + 0.45 * (1.0 - lush);
+        let kind = if pick < shrubs {
             2
-        } else if pick < 0.20 + 0.80 * (0.35 + 0.6 * highland) {
+        } else if lush > 0.5 && pick < 0.20 + 0.80 * (0.35 + 0.6 * highland) {
             0
         } else {
             1
@@ -348,24 +564,34 @@ fn build_grove(cx: i32, cz: i32) -> Grove {
 pub(crate) enum Built {
     Tile(TileKey, TileMesh),
     Grove((i32, i32), Grove),
+    District((i32, i32), District),
+    Land(LandMap),
 }
 
 enum Job {
     Tile(TileKey),
     Grove(i32, i32),
+    District(i32, i32),
+    Land(DVec3),
 }
 
-/// Streams tiles and groves on background threads.
+/// State of a square that is loaded around the camera.
+type Squares = HashMap<(i32, i32), bool>;
+
+/// Streams scenery on background threads.
 pub(crate) struct Streamer {
     jobs: mpsc::Sender<Job>,
     results: mpsc::Receiver<Built>,
     pending: usize,
     tiles: HashMap<TileKey, Option<(f32, f32)>>,
-    groves: HashMap<(i32, i32), bool>,
+    groves: Squares,
+    districts: Squares,
+    /// Whether a new fine map is on its way.
+    mapping: bool,
 }
 
 impl Streamer {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(sun: Vec3, map_side: u32) -> Self {
         let (jobs, queue) = mpsc::channel::<Job>();
         let (done, results) = mpsc::channel();
         let queue = Arc::new(Mutex::new(queue));
@@ -381,6 +607,8 @@ impl Streamer {
                     let built = match job {
                         Ok(Job::Tile(key)) => Built::Tile(key, build_tile(key)),
                         Ok(Job::Grove(x, z)) => Built::Grove((x, z), build_grove(x, z)),
+                        Ok(Job::District(x, z)) => Built::District((x, z), build_district(x, z)),
+                        Ok(Job::Land(camera)) => Built::Land(LandMap::near(sun, camera, map_side)),
                         Err(_) => return,
                     };
                     if done.send(built).is_err() {
@@ -395,6 +623,8 @@ impl Streamer {
             pending: 0,
             tiles: HashMap::new(),
             groves: HashMap::new(),
+            districts: HashMap::new(),
+            mapping: false,
         }
     }
 
@@ -415,9 +645,37 @@ impl Streamer {
                 Built::Grove(key, _) => {
                     self.groves.insert(*key, true);
                 }
+                Built::District(key, _) => {
+                    self.districts.insert(*key, true);
+                }
+                Built::Land(_) => self.mapping = false,
             }
         }
         built
+    }
+
+    /// Orders a fine land map around the camera.
+    pub(crate) fn map(&mut self, camera: DVec3) {
+        if !self.mapping {
+            self.mapping = true;
+            self.pending += 1;
+            let _ = self.jobs.send(Job::Land(camera));
+        }
+    }
+
+    /// Forgets scenery that the renderer has thrown away.
+    pub(crate) fn forget_tile(&mut self, key: &TileKey) {
+        self.tiles.remove(key);
+    }
+
+    /// Forgets a grove.
+    pub(crate) fn forget_grove(&mut self, key: &(i32, i32)) {
+        self.groves.remove(key);
+    }
+
+    /// Forgets a district.
+    pub(crate) fn forget_district(&mut self, key: &(i32, i32)) {
+        self.districts.remove(key);
     }
 
     fn request(&mut self, key: TileKey) -> Option<(f32, f32)> {
@@ -458,7 +716,7 @@ impl Streamer {
             .hypot(above);
         // Open sea needs no detail.
         let flat = high < -20.0;
-        if size > SMALLEST_TILE * 1.01 && distance < size * 1.55 && !flat {
+        if size > SMALLEST_TILE * 1.01 && distance < size * 1.5 && !flat {
             let children = key.children();
             let ready = children
                 .iter()
@@ -476,11 +734,25 @@ impl Streamer {
 
     /// Grid cells whose trees may be visible from the camera.
     pub(crate) fn groves(&mut self, camera: DVec3) -> Vec<(i32, i32)> {
-        let reach = (TREE_RANGE / CHUNK).ceil() as i32;
+        self.around(camera, TREE_RANGE, CHUNK, false)
+    }
+
+    /// Districts whose buildings may be visible from the camera.
+    pub(crate) fn districts(&mut self, camera: DVec3, range: f64) -> Vec<(i32, i32)> {
+        self.around(camera, range, DISTRICT, true)
+    }
+
+    fn around(&mut self, camera: DVec3, range: f64, side: f64, city: bool) -> Vec<(i32, i32)> {
+        let reach = (range / side).ceil() as i32;
         let (cx, cz) = (
-            (camera.x / CHUNK).floor() as i32,
-            (camera.z / CHUNK).floor() as i32,
+            (camera.x / side).floor() as i32,
+            (camera.z / side).floor() as i32,
         );
+        let squares = if city {
+            &mut self.districts
+        } else {
+            &mut self.groves
+        };
         let mut out = Vec::new();
         for ring in 0..=reach {
             for x in -ring..=ring {
@@ -489,13 +761,17 @@ impl Streamer {
                         continue;
                     }
                     let key = (cx + x, cz + z);
-                    match self.groves.get(&key) {
+                    match squares.get(&key) {
                         Some(true) => out.push(key),
                         Some(false) => {}
                         None => {
-                            self.groves.insert(key, false);
+                            squares.insert(key, false);
                             self.pending += 1;
-                            let _ = self.jobs.send(Job::Grove(key.0, key.1));
+                            let _ = self.jobs.send(if city {
+                                Job::District(key.0, key.1)
+                            } else {
+                                Job::Grove(key.0, key.1)
+                            });
                         }
                     }
                 }
@@ -511,7 +787,7 @@ mod tests {
 
     #[test]
     fn the_streamer_refines_tiles_near_the_camera() {
-        let mut streamer = Streamer::new();
+        let mut streamer = Streamer::new(Vec3::Y, 64);
         let camera = DVec3::new(1_600.0, 40.0, 18_700.0);
         let mut tiles = streamer.select(camera);
         while streamer.busy() {
@@ -519,10 +795,10 @@ mod tests {
             tiles = streamer.select(camera);
         }
         let area: f64 = tiles.iter().map(|(key, ..)| key.size().powi(2)).sum();
-        assert!((area / LAND_SIZE.powi(2) - 1.0).abs() < 1e-9, "no gaps");
+        assert!((area / ROOT_SIZE.powi(2) - 1.0).abs() < 1e-9, "no gaps");
         let finest = tiles.iter().map(|(key, ..)| key.size()).fold(1e9, f64::min);
         assert_eq!(finest, SMALLEST_TILE);
-        assert!(tiles.len() < 500, "{} tiles", tiles.len());
+        assert!(tiles.len() < 700, "{} tiles", tiles.len());
     }
 
     #[test]
@@ -537,10 +813,13 @@ mod tests {
 
     #[test]
     fn mountains_hide_what_is_behind_them() {
-        let map = LandMap {
-            heights: (0..LAND_MAP * LAND_MAP)
+        let flat = |ridge: bool, span: f64| LandMap {
+            side: 2_048,
+            span,
+            centre: (0.0, 0.0),
+            heights: (0..2_048_u32 * 2_048)
                 .map(|i| {
-                    if (i % LAND_MAP).abs_diff(1_100) < 4 {
+                    if ridge && (i % 2_048).abs_diff(1_100) < 4 {
                         900.0
                     } else {
                         0.0
@@ -549,9 +828,36 @@ mod tests {
                 .collect(),
             texels: Vec::new(),
         };
+        let map = Land {
+            near: flat(true, WINDOW),
+            far: flat(false, ROOT_SIZE),
+        };
         let camera = DVec3::new(0.0, 100.0, 0.0);
         assert!(map.hides(camera, DVec3::new(9_000.0, 50.0, 0.0), 40.0));
         assert!(!map.hides(camera, DVec3::new(9_000.0, 3_200.0, 0.0), 40.0));
         assert!(!map.hides(camera, DVec3::new(-9_000.0, 50.0, 0.0), 40.0));
+    }
+
+    #[test]
+    fn rain_falls_north_of_the_alborz() {
+        let at = |n: f64, e: f64| greenery(e, -(iran::NORTH + n));
+        assert!(at(80_000.0, -48_000.0) > 0.6, "{}", at(80_000.0, -48_000.0));
+        assert!(at(35_000.0, 10_000.0) < 0.2, "the desert is dry");
+        assert_eq!(greenery(0.0, 18_000.0), 1.0, "the island is green");
+    }
+
+    #[test]
+    fn districts_hold_the_buildings_of_the_simulation() {
+        let (x, z) = (-30_700.0, -(iran::NORTH + 52_700.0));
+        let index = |v: f64| (v / DISTRICT).floor() as i32;
+        let district = build_district(index(x), index(z));
+        assert!(district.houses.len() > 100);
+        for house in &district.houses {
+            assert!((0.0..DISTRICT as f32).contains(&house.place[0]));
+            assert!((0.0..DISTRICT as f32).contains(&house.place[1]));
+            assert!(house.place[3] > house.place[2] + 9.0);
+        }
+        let empty = build_district(0, 0);
+        assert!(empty.houses.is_empty());
     }
 }

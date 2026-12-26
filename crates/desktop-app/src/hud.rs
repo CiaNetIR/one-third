@@ -6,12 +6,15 @@ use aircraft_systems::{FuelSystem, Powerplant, SystemsSnapshot};
 use combat::{LockState, Weapon, WeaponKind};
 use glam::{DVec3, Vec2, Vec3, vec2};
 use renderer::world_to_render;
-use simulation::{RadarWarning, STRUCTURE, Stage, terrain, warning};
+use simulation::iran::{LANDMARKS, nearest_airport};
+use simulation::{Craft, RadarWarning, STRUCTURE, Stage, space, warning};
 use ui::HudTelemetry;
 
 use crate::game::{Session, View, attitude, specific_force};
+use crate::globe;
+use crate::mission::craft_name;
 use crate::overlay::{AMBER, Align, BLUE, Canvas, Color, DIM, GREEN, RED, WHITE};
-use crate::render::{Eye, PANEL_SIZE, airbase_position};
+use crate::render::{Eye, PANEL_SIZE};
 
 /// Symbols are larger on a small touch screen.
 const TOUCH_ZOOM: f32 = 1.2;
@@ -20,6 +23,7 @@ const SCOPE: f64 = 14_000.0;
 
 /// Screen position of a direction from the camera, if it is in front.
 fn project(eye: &Eye, size: Vec2, direction: Vec3) -> Option<Vec2> {
+    let direction = globe::bend(direction, eye.position.y);
     let v = eye.rotation.inverse() * direction;
     if v.z > -0.02 {
         return None;
@@ -41,6 +45,17 @@ fn telemetry(session: &Session) -> HudTelemetry {
         &systems,
         specific_force(player),
     )
+}
+
+/// Speed through the air, or along the orbit where there is none, in km/h.
+fn velocity_kmh(session: &Session) -> f64 {
+    let player = session.world.player();
+    let speed = if player.state().altitude() > 40_000.0 {
+        player.state().velocity.length()
+    } else {
+        player.air.true_airspeed
+    };
+    speed * 3.6
 }
 
 /// Vertical tape with a boxed value.
@@ -112,10 +127,10 @@ fn compass(canvas: &mut Canvas, heading: f32, centre: Vec2, s: f32) {
         if major && tick % 6 == 0 {
             let degrees = (tick * 5).rem_euclid(360);
             let label = match degrees {
-                0 => "N".to_owned(),
-                90 => "E".to_owned(),
-                180 => "S".to_owned(),
-                270 => "W".to_owned(),
+                0 => "شمال".to_owned(),
+                90 => "شرق".to_owned(),
+                180 => "جنوب".to_owned(),
+                270 => "غرب".to_owned(),
                 _ => format!("{:02}", degrees / 10),
             };
             let at = vec2(x, centre.y - 29.0 * s);
@@ -207,7 +222,7 @@ fn symbols(canvas: &mut Canvas, session: &Session, eye: &Eye, size: Vec2, s: f32
                 let side = away.perp() * 11.0 * s;
                 let base = tip - away * 24.0 * s;
                 canvas.fill(&[tip, base + side, base - side], AMBER);
-                let text = format!("{:.1} KM", range / 1_000.0);
+                let text = format!("{:.1} کیلومتر", range / 1_000.0);
                 canvas.text(
                     base - away * 24.0 * s,
                     13.0 * s,
@@ -223,11 +238,11 @@ fn symbols(canvas: &mut Canvas, session: &Session, eye: &Eye, size: Vec2, s: f32
             continue;
         }
         let (color, note) = match player.lock.state() {
-            LockState::Locked => (RED, "SHOOT"),
+            LockState::Locked => (RED, "شلیک کن"),
             LockState::Acquiring(progress) => {
                 let end = progress as f32 * TAU;
                 canvas.arc(at, 33.0 * s, (0.0, end), 3.0 * s, AMBER);
-                (AMBER, "LOCKING")
+                (AMBER, "در حال قفل")
             }
             LockState::Searching => (GREEN, ""),
         };
@@ -235,7 +250,7 @@ fn symbols(canvas: &mut Canvas, session: &Session, eye: &Eye, size: Vec2, s: f32
             diamond(canvas, at, 33.0 * s, 2.4 * s, RED);
         }
         corners(canvas, at, 21.0 * s, 2.4 * s, color);
-        let text = format!("{:.1} KM", range / 1_000.0);
+        let text = format!("{:.1} کیلومتر", range / 1_000.0);
         canvas.text(
             at + vec2(0.0, 40.0 * s),
             14.0 * s,
@@ -270,26 +285,55 @@ fn symbols(canvas: &mut Canvas, session: &Session, eye: &Eye, size: Vec2, s: f32
                     12.0 * s,
                     Align::Centre,
                     RED,
-                    "MISSILE",
+                    "موشک",
                 );
             }
         }
     }
-    // Guide the way home.
-    let home = airbase_position() + DVec3::Y * 20.0;
-    let offset = (home - eye.position).as_vec3();
-    if offset.length() > 2_600.0 {
-        if let Some(at) = project(eye, size, offset).filter(inside) {
-            canvas.line(at, at - vec2(0.0, 24.0 * s), 1.6 * s, BLUE);
-            let text = format!("BASE {:.0} KM", offset.length() / 1_000.0);
-            canvas.text(
-                at - vec2(0.0, 42.0 * s),
-                12.0 * s,
-                Align::Centre,
-                BLUE,
-                &text,
-            );
+    guides(canvas, session, eye, size, s);
+}
+
+/// Marks the nearest airport, and in peaceful flights the sights.
+fn guides(canvas: &mut Canvas, session: &Session, eye: &Eye, size: Vec2, s: f32) {
+    let own = session.world.player().state().position;
+    let mut mark = |position: DVec3, name: &str, color: Color| {
+        let offset = (world_to_render(position) - eye.position).as_vec3();
+        let at = project(eye, size, offset);
+        let edge = Vec2::splat(40.0 * s);
+        let Some(at) = at.filter(|p| p.cmpge(edge).all() && p.cmple(size - edge).all()) else {
+            return;
+        };
+        canvas.line(at, at - vec2(0.0, 24.0 * s), 1.6 * s, color);
+        let range = offset.length() / 1_000.0;
+        let text = if range < 10.0 {
+            format!("{name} • {range:.1} کیلومتر")
+        } else {
+            format!("{name} • {range:.0} کیلومتر")
+        };
+        let place = at - vec2(0.0, 45.0 * s);
+        canvas.text(place, 13.0 * s, Align::Centre, color, &text);
+    };
+    let airport = nearest_airport(own.x, own.y);
+    let gap = (airport.north - own.x).hypot(airport.east - own.y);
+    let field = DVec3::new(airport.north, airport.east, -airport.elevation() - 20.0);
+    if (2_600.0..150_000.0).contains(&gap) && own.z > -60_000.0 {
+        mark(field, airport.name, BLUE);
+    }
+    if !session.world.is_peaceful() {
+        return;
+    }
+    let gold: Color = [1.0, 0.82, 0.45, 0.9];
+    for sight in &LANDMARKS {
+        let gap = (sight.north - own.x).hypot(sight.east - own.y);
+        if (600.0..60_000.0).contains(&gap) && own.z > -40_000.0 {
+            let ground = simulation::terrain::surface(sight.north, sight.east);
+            let place = DVec3::new(sight.north, sight.east, -ground - 60.0);
+            mark(place, sight.name, gold);
         }
+    }
+    let far = space::STATION.distance(own) > 150.0;
+    if session.world.player().craft == Craft::Spacecraft && far {
+        mark(space::STATION, "ایستگاه فضایی", gold);
     }
 }
 
@@ -324,7 +368,8 @@ fn scope(canvas: &mut Canvas, session: &Session, centre: Vec2, r: f32, s: f32) {
         let p = vec2(right as f32, -ahead as f32) / SCOPE as f32;
         (centre + p.clamp_length_max(1.0) * r, p.length() <= 1.0)
     };
-    let base = DVec3::new(terrain::airbase::NORTH, terrain::airbase::EAST, 0.0);
+    let airport = nearest_airport(own.x, own.y);
+    let base = DVec3::new(airport.north, airport.east, 0.0);
     let (at, near) = place(base);
     if near {
         canvas.frame(
@@ -363,12 +408,17 @@ fn scope(canvas: &mut Canvas, session: &Session, centre: Vec2, r: f32, s: f32) {
     }
 }
 
+const RADAR: &str = "موشک راداری";
+const INFRARED: &str = "موشک حرارتی";
+const GUN: &str = "مسلسل";
+const FLARES: &str = "شراره";
+
 /// Weapon name and count.
 fn stores(session: &Session) -> (&'static str, u32) {
     let player = session.world.player();
     match player.selected {
-        WeaponKind::RadarMissile => ("RADAR AAM", player.radar),
-        _ => ("INFRARED AAM", player.infrared),
+        WeaponKind::RadarMissile => (RADAR, player.radar),
+        _ => (INFRARED, player.infrared),
     }
 }
 
@@ -378,49 +428,70 @@ fn hint(session: &Session) -> Option<(&'static str, Color)> {
     let bits = session.world.warnings();
     let blink = session.time() % 0.5 < 0.32;
     if matches!(session.world.radar_warning(), RadarWarning::Missile { .. }) {
-        return blink.then_some(("MISSILE - BREAK AND FLARE [X]", RED));
+        return blink.then_some(("موشک در راه است؛ بپیچید و شراره بریزید [X]", RED));
     }
     for (bit, text) in [
-        (warning::PULL_UP, "PULL UP"),
-        (warning::STALL, "STALL - LOWER THE NOSE"),
-        (warning::GEAR, "GEAR UP - CHECK [G]"),
-        (warning::BOUNDARY, "LEAVING THE COMBAT AREA"),
-        (warning::LOW_FUEL, "LOW FUEL"),
+        (warning::PULL_UP, "اوج بگیرید!"),
+        (warning::STALL, "واماندگی؛ دماغه را پایین بیاورید"),
+        (warning::GEAR, "چرخ‌ها بسته است [G]"),
+        (warning::BOUNDARY, "از محدودهٔ نقشه خارج می‌شوید"),
+        (warning::LOW_FUEL, "سوخت کم است"),
     ] {
         if bits & bit != 0 {
             return blink.then_some((text, if bit == warning::LOW_FUEL { AMBER } else { RED }));
         }
     }
-    if session.world.stage() == Stage::Scramble {
-        let speed = player.air.true_airspeed;
-        return Some(if !player.on_ground() {
-            if session.gear_down {
-                ("GEAR UP [G]   FLAPS UP [F]", GREEN)
-            } else {
-                ("CLIMB TO MEET THE BANDITS", GREEN)
-            }
-        } else if player.controls.throttle < 0.7 && speed < 70.0 {
-            ("HOLD [SHIFT] FOR FULL AFTERBURNER", GREEN)
-        } else if speed > 78.0 {
-            ("ROTATE - PULL UP [S]", AMBER)
-        } else {
-            ("ACCELERATE - KEEP STRAIGHT [Q] [E]", GREEN)
-        });
+    let speed = player.air.true_airspeed;
+    let peaceful = session.world.stage() == Stage::Free;
+    if !peaceful && session.world.stage() != Stage::Scramble {
+        return None;
     }
-    None
+    if session.world.is_docked() {
+        return Some(("پهلوگیری انجام شد؛ برای جدا شدن گاز بدهید [Shift]", GREEN));
+    }
+    if player.on_ground() {
+        let rotate = match player.craft {
+            Craft::Fighter => 78.0,
+            Craft::Airliner => 82.0,
+            Craft::Spacecraft => 92.0,
+        };
+        return if player.controls.throttle < 0.7 && speed < 70.0 {
+            // Someone who has just landed does not want to leave at once.
+            Some(("برای برخاستن گاز کامل بدهید [Shift]", GREEN))
+        } else if speed > rotate {
+            Some(("دماغه را بالا بکشید [S]", AMBER))
+        } else {
+            Some(("شتاب بگیرید و مستقیم بمانید [Q] [E]", GREEN))
+        };
+    }
+    let climbing = player.state().velocity.z < -2.0;
+    if session.gear_down && climbing && player.height() < 900.0 {
+        return Some(("چرخ‌ها و فلپ را ببندید [G] [F]", GREEN));
+    }
+    if !peaceful {
+        return Some(("برای رویارویی با دشمن اوج بگیرید", GREEN));
+    }
+    if player.craft != Craft::Spacecraft {
+        return None;
+    }
+    let (_, pitch, _) = attitude(player);
+    let altitude = player.state().altitude();
+    let distance = space::STATION.distance(player.state().position);
+    if altitude < 60_000.0 && pitch < 0.6 && climbing {
+        Some((
+            "برای رفتن به فضا دماغه را بالاتر ببرید و گاز کامل بدهید",
+            GREEN,
+        ))
+    } else if distance < 3_000.0 {
+        Some(("آرام به درگاه ایستگاه فضایی نزدیک شوید", GREEN))
+    } else {
+        None
+    }
 }
 
 /// The same hint without the names of keys.
-fn without_keys(text: &'static str) -> &'static str {
-    match text {
-        "MISSILE - BREAK AND FLARE [X]" => "MISSILE - BREAK AND USE FLARES",
-        "GEAR UP - CHECK [G]" => "CHECK GEAR",
-        "GEAR UP [G]   FLAPS UP [F]" => "RAISE GEAR AND FLAPS",
-        "HOLD [SHIFT] FOR FULL AFTERBURNER" => "PUSH THE THROTTLE TO THE TOP",
-        "ROTATE - PULL UP [S]" => "ROTATE - PULL THE STICK DOWN",
-        "ACCELERATE - KEEP STRAIGHT [Q] [E]" => "ACCELERATE - KEEP STRAIGHT",
-        other => other,
-    }
+fn without_keys(text: &str) -> &str {
+    text.find(" [").map_or(text, |end| &text[..end])
 }
 
 /// Draws the whole head-up display.
@@ -451,15 +522,19 @@ pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
     let speed = Tape {
         x: centre.x - reach,
         side: -1.0,
-        value: t.airspeed_knots as f32,
-        step: 10.0,
+        value: velocity_kmh(session) as f32,
+        step: 20.0,
         spacing: 19.0,
     };
     let altitude = Tape {
         x: centre.x + reach,
         side: 1.0,
-        value: t.altitude_feet as f32,
-        step: 100.0,
+        value: player.state().altitude() as f32,
+        step: if player.state().altitude() > 20_000.0 {
+            500.0
+        } else {
+            50.0
+        },
         spacing: 19.0,
     };
     tape(canvas, &speed, centre.y, s);
@@ -473,9 +548,9 @@ pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
     } * s;
     let left = vec2(speed.x - 8.0 * s, centre.y + row);
     let lines = [
-        format!("M {:.2}", t.mach),
-        format!("G {:.1}", t.load_factor),
-        format!("AOA {:.0}", t.angle_of_attack_degrees),
+        format!("ماخ {:.2}", t.mach),
+        format!("شتاب {:.1}", t.load_factor),
+        format!("زاویهٔ حمله {:.0}°", t.angle_of_attack_degrees),
     ];
     for (row, line) in lines.iter().enumerate() {
         let at = left + vec2(0.0, row as f32 * 23.0 * s);
@@ -483,8 +558,8 @@ pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
     }
     let right = vec2(altitude.x + 8.0 * s, left.y);
     let lines = [
-        format!("VS {:+.0}", t.vertical_speed_fpm / 100.0),
-        format!("RALT {:.0}", player.height() * 3.281),
+        format!("صعود {:.0} م/ث", -player.state().velocity.z),
+        format!("از زمین {:.0} متر", player.height()),
     ];
     for (row, line) in lines.iter().enumerate() {
         let at = right + vec2(0.0, row as f32 * 23.0 * s);
@@ -556,87 +631,106 @@ fn status(canvas: &mut Canvas, session: &Session, size: Vec2, s: f32) {
         .map_or(size - Vec2::splat(36.0 * s), |margins| {
             vec2(size.x - margins.right * size.y - 36.0 * s, 316.0 * s)
         });
-    let low = high - vec2(294.0, 178.0) * s;
+    let armed = player.craft == Craft::Fighter && !session.world.is_peaceful();
+    let rows = if armed { 6.0 } else { 4.0 };
+    let low = high - vec2(294.0, 40.0 + 23.0 * rows) * s;
     canvas.bar(low, high, [0.0, 0.05, 0.03, 0.5]);
     canvas.frame(low, high, 1.4 * s, DIM);
-    let (weapon, count) = stores(session);
-    let mut row = low + vec2(14.0, 14.0) * s;
-    let edge = high.x - 14.0 * s;
+    let mut row = vec2(high.x - 14.0 * s, low.y + 14.0 * s);
+    let edge = low.x + 14.0 * s;
     let mut line = |label: &str, value: String, color: Color| {
-        canvas.text(row, 14.0 * s, Align::Left, DIM, label);
-        canvas.text(vec2(edge, row.y), 14.0 * s, Align::Right, color, &value);
+        canvas.text(row, 14.0 * s, Align::Right, DIM, label);
+        canvas.text(vec2(edge, row.y), 14.0 * s, Align::Left, color, &value);
         row.y += 23.0 * s;
     };
-    let low_count = |n: u32| if n == 0 { RED } else { GREEN };
-    line(weapon, count.to_string(), low_count(count));
-    let rounds = player.gun.remaining();
-    line("GUN", rounds.to_string(), low_count(rounds));
-    line(
-        "FLARES",
-        player.flares.to_string(),
-        low_count(player.flares),
-    );
+    if armed {
+        let low_count = |n: u32| if n == 0 { RED } else { GREEN };
+        let (weapon, count) = stores(session);
+        line(weapon, count.to_string(), low_count(count));
+        let rounds = player.gun.remaining();
+        line(GUN, rounds.to_string(), low_count(rounds));
+        let flares = player.flares;
+        line(FLARES, flares.to_string(), low_count(flares));
+    } else {
+        line("هواپیما", craft_name(player.craft).to_owned(), GREEN);
+    }
     let reheat = player.engine.reheat();
     let spool = player.engine.state().spool * 100.0;
     line(
         if reheat > 0.05 {
-            "ENGINE - REHEAT"
+            if player.craft == Craft::Spacecraft {
+                "موتور • پیشران کامل"
+            } else {
+                "موتور • پس‌سوز"
+            }
         } else {
-            "ENGINE"
+            "موتور"
         },
         format!("{:.0}%", spool + reheat * 10.0),
         if reheat > 0.05 { AMBER } else { GREEN },
     );
     line(
-        "FUEL",
+        "سوخت",
         format!("{:.0}%", t.fuel_fraction * 100.0),
         if t.fuel_fraction < 0.15 { RED } else { GREEN },
     );
     let mut flags = Vec::new();
     if player.gear.extension() > 0.02 {
         flags.push(if player.gear.is_down() {
-            "GEAR"
+            "چرخ‌ها باز"
         } else {
-            "GEAR..."
+            "چرخ‌ها در حرکت"
         });
     }
     if session.flaps_down {
-        flags.push("FLAPS");
+        flags.push("فلپ");
     }
     if player.controls.airbrake > 0.1 {
-        flags.push("AIRBRAKE");
+        flags.push("ترمز هوایی");
     }
     if player.controls.brakes > 0.1 {
-        flags.push("BRAKES");
+        flags.push("ترمز چرخ");
     }
     line(
-        "HULL",
+        "بدنه",
         format!("{:.0}%", player.structure / STRUCTURE * 100.0),
         if player.structure < 40.0 { RED } else { GREEN },
     );
     let below = session.touch.map(|_| high.y + 12.0 * s);
     let at = vec2(high.x, below.unwrap_or(low.y - 24.0 * s));
-    canvas.text(at, 14.0 * s, Align::Right, AMBER, &flags.join("  "));
+    canvas.text(at, 14.0 * s, Align::Right, AMBER, &flags.join(" • "));
 }
 
 fn messages(canvas: &mut Canvas, session: &Session, size: Vec2, s: f32) {
     let world = &session.world;
     let margins = session.touch.unwrap_or_default();
     let top = vec2(margins.left * size.y + 36.0 * s, 34.0 * s);
-    canvas.text(
-        top,
-        17.0 * s,
-        Align::Left,
-        WHITE,
-        &format!("SCORE {}", world.score()),
-    );
-    let text = format!(
-        "WAVE {}   KILLS {}   BANDITS {}",
-        world.wave(),
-        world.kills(),
-        world.bandits_left()
-    );
-    canvas.text(top + vec2(0.0, 29.0 * s), 13.0 * s, Align::Left, DIM, &text);
+    if world.is_peaceful() {
+        let own = world.player().state().position;
+        let title = craft_name(world.player().craft);
+        canvas.text(top, 17.0 * s, Align::Left, WHITE, title);
+        let place = if own.z < -60_000.0 {
+            let range = space::STATION.distance(own) / 1_000.0;
+            format!("فاصله تا ایستگاه فضایی {range:.1} کیلومتر")
+        } else {
+            let airport = nearest_airport(own.x, own.y);
+            let gap = (airport.north - own.x).hypot(airport.east - own.y) / 1_000.0;
+            format!("{} • {gap:.0} کیلومتر", airport.name)
+        };
+        let at = top + vec2(0.0, 29.0 * s);
+        canvas.text(at, 13.0 * s, Align::Left, DIM, &place);
+    } else {
+        let score = format!("امتیاز {}", world.score());
+        canvas.text(top, 17.0 * s, Align::Left, WHITE, &score);
+        let text = format!(
+            "موج {} • سرنگونی {} • دشمن {}",
+            world.wave(),
+            world.kills(),
+            world.bandits_left()
+        );
+        let at = top + vec2(0.0, 29.0 * s);
+        canvas.text(at, 13.0 * s, Align::Left, DIM, &text);
+    }
     let mut y = 150.0 * s;
     for message in &session.messages {
         let mut color = message.color;
@@ -680,10 +774,10 @@ pub(crate) fn panels(session: &Session) -> Canvas {
         );
     };
 
-    title(&mut canvas, 0.0, "RADAR");
+    title(&mut canvas, 0.0, "رادار");
     scope(&mut canvas, session, vec2(page * 0.5, 285.0), 195.0, 1.7);
 
-    title(&mut canvas, 1.0, "ATTITUDE");
+    title(&mut canvas, 1.0, "وضعیت پرواز");
     let (_, pitch, roll) = attitude(player);
     horizon(
         &mut canvas,
@@ -693,23 +787,23 @@ pub(crate) fn panels(session: &Session) -> Canvas {
         roll as f32,
     );
     let row = [
-        format!("{:.0} KT", t.airspeed_knots),
+        format!("{:.0} ک/س", velocity_kmh(session)),
         format!("{:03.0}", t.heading_degrees),
-        format!("{:.0} FT", t.altitude_feet),
+        format!("{:.0} متر", player.state().altitude()),
     ];
     for (i, text) in row.iter().enumerate() {
         let x = page * (1.18 + 0.32 * i as f32);
         canvas.text(vec2(x, 446.0), 23.0, Align::Centre, GREEN, text);
     }
 
-    title(&mut canvas, 2.0, "ENGINE / STORES");
+    title(&mut canvas, 2.0, "موتور و جنگ‌افزار");
     let x = page * 2.0;
     let spool = player.engine.state().spool as f32;
     let reheat = player.engine.reheat() as f32;
     for (i, (label, value, color)) in [
-        ("RPM", spool, GREEN),
-        ("A/B", reheat, AMBER),
-        ("FUEL", t.fuel_fraction as f32, BLUE),
+        ("دور موتور", spool, GREEN),
+        ("پس‌سوز", reheat, AMBER),
+        ("سوخت", t.fuel_fraction as f32, BLUE),
     ]
     .into_iter()
     .enumerate()
@@ -735,10 +829,10 @@ pub(crate) fn panels(session: &Session) -> Canvas {
     }
     let (weapon, _) = stores(session);
     for (row, (label, count)) in [
-        ("INFRARED AAM", player.infrared),
-        ("RADAR AAM", player.radar),
-        ("GUN 20MM", player.gun.remaining()),
-        ("FLARES", player.flares),
+        (INFRARED, player.infrared),
+        (RADAR, player.radar),
+        (GUN, player.gun.remaining()),
+        (FLARES, player.flares),
     ]
     .into_iter()
     .enumerate()
@@ -754,9 +848,9 @@ pub(crate) fn panels(session: &Session) -> Canvas {
             );
         }
         let color = if active { AMBER } else { GREEN };
-        canvas.text(vec2(x + 48.0, y), 22.0, Align::Left, color, label);
+        canvas.text(vec2(x + 464.0, y), 22.0, Align::Right, color, label);
         let value = count.to_string();
-        canvas.text(vec2(x + 464.0, y), 22.0, Align::Right, color, &value);
+        canvas.text(vec2(x + 48.0, y), 22.0, Align::Left, color, &value);
     }
     canvas
 }

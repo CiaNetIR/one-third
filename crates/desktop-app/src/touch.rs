@@ -11,11 +11,13 @@ use audio::{Synth, SynthInput};
 use glam::{Vec2, vec2};
 
 use crate::commands::{Controls, Menu};
-use crate::game::{Session, Start};
+use crate::game::Session;
 use crate::gpu::{open_device, plain_format, scaled};
 use crate::menu::{Choice, Page, Screen, Settings};
+use crate::mission::Mission;
 use crate::overlay::{AMBER, Align, Canvas, Color, GREEN, Margins, RED, WHITE};
 use crate::render::{Detail, Renderer};
+use crate::splash::Splash;
 use crate::{assets, log};
 
 /// Most lines of the 3D picture; the overlay is always drawn at full size.
@@ -37,7 +39,7 @@ pub enum Phase {
 /// What the host should show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
-    /// The models still load; the picture is dark.
+    /// The models still load; the game draws its title.
     Loading,
     /// The game draws.
     Running,
@@ -63,17 +65,17 @@ enum Key {
 }
 
 const KEYS: [(Key, &str); 12] = [
-    (Key::Gun, "GUN"),
-    (Key::Missile, "MSL"),
-    (Key::Flares, "FLARES"),
-    (Key::Target, "TGT"),
-    (Key::Weapon, "WPN"),
-    (Key::Brake, "BRAKE"),
+    (Key::Gun, "مسلسل"),
+    (Key::Missile, "موشک"),
+    (Key::Flares, "شراره"),
+    (Key::Target, "هدف"),
+    (Key::Weapon, "تعویض"),
+    (Key::Brake, "ترمز"),
     (Key::Left, "<"),
     (Key::Right, ">"),
-    (Key::Gear, "GEAR"),
-    (Key::Flaps, "FLAPS"),
-    (Key::Camera, "VIEW"),
+    (Key::Gear, "چرخ"),
+    (Key::Flaps, "فلپ"),
+    (Key::Camera, "دوربین"),
     (Key::Pause, "||"),
 ];
 
@@ -296,7 +298,15 @@ impl Pads {
                 .collect();
             canvas.fill(&points, color);
         };
+        let armed = !session.world.is_peaceful();
         for (key, label) in KEYS {
+            let weapon = matches!(
+                key,
+                Key::Gun | Key::Missile | Key::Flares | Key::Target | Key::Weapon
+            );
+            if weapon && !armed {
+                continue;
+            }
             let (centre, radius) = self.place(key);
             let (centre, radius) = (centre * s, radius * s);
             let active = match key {
@@ -317,9 +327,9 @@ impl Pads {
             );
             canvas.circle(centre, radius, 2.6 * s, [rim[0], rim[1], rim[2], 0.72]);
             let text = match key {
-                Key::Gun | Key::Missile => 25.0,
+                Key::Gun | Key::Missile => 27.0,
                 Key::Left | Key::Right | Key::Pause => 36.0,
-                _ => 19.0,
+                _ => 21.0,
             } * s;
             let at = centre - vec2(0.0, text * 0.5);
             canvas.text(
@@ -364,13 +374,13 @@ impl Pads {
             18.0 * s,
             Align::Centre,
             AMBER,
-            "A/B",
+            "پس‌سوز",
         );
         let grip = level(self.throttle);
         let (low, high) = (grip - vec2(50.0, 13.0), grip + vec2(50.0, 13.0));
         canvas.bar(low * s, high * s, [0.85, 0.9, 0.95, 0.85]);
         let label = (base + vec2(0.0, 24.0)) * s;
-        canvas.text(label, 18.0 * s, Align::Centre, WHITE, "THR");
+        canvas.text(label, 18.0 * s, Align::Centre, WHITE, "گاز");
     }
 }
 
@@ -382,7 +392,7 @@ pub(crate) struct Flow {
     pads: Pads,
     /// Point of a new touch while a menu is open.
     tap: Option<Vec2>,
-    height: f32,
+    size: Vec2,
     missions: u32,
     seed: u32,
 }
@@ -391,15 +401,16 @@ impl Flow {
     /// Opens the main menu. Sizes are in pixels.
     pub(crate) fn new(size: (u32, u32), insets: (f32, f32), seed: u32) -> Self {
         let mut flow = Self {
-            session: Session::new(seed, 0.4, Start::Demo),
+            session: Session::preview(&Mission::default(), seed),
             menu: None,
             settings: Settings {
                 difficulty: 0,
                 scale: 0.75,
+                mission: Mission::default(),
             },
             pads: Pads::new(size, insets),
             tap: None,
-            height: size.1 as f32,
+            size: vec2(size.0 as f32, size.1 as f32),
             missions: 0,
             seed,
         };
@@ -418,7 +429,7 @@ impl Flow {
         let throttle = self.pads.throttle;
         self.pads = Pads::new(size, insets);
         self.pads.throttle = throttle;
-        self.height = size.1 as f32;
+        self.size = vec2(size.0 as f32, size.1 as f32);
         self.session.touch = Some(self.pads.margins());
         if let Some(screen) = self.menu {
             self.menu = Some(screen.with_touch(self.pads.margins()));
@@ -434,24 +445,29 @@ impl Flow {
         self.menu = None;
     }
 
-    fn start(&mut self, start: Start) {
+    /// Starts the flight that the menu shows.
+    fn start(&mut self) {
         self.missions += 1;
         let seed = self.seed.wrapping_add(self.missions * 101);
-        let session = Session::new(seed, self.settings.difficulty(), start);
-        self.play(session, if start == Start::Air { 0.75 } else { 0.0 });
+        let difficulty = self.settings.difficulty();
+        let session = Session::launch(&self.settings.mission, seed, difficulty);
+        let throttle = session.first_throttle() as f32;
+        self.play(session, throttle);
     }
 
-    fn choose(&mut self, choice: Choice) {
+    fn choose(&mut self, choice: Choice, by: i32) {
         match choice {
-            Choice::Runway => self.start(Start::Runway),
-            Choice::Air => self.start(Start::Air),
+            Choice::Start => self.start(),
             Choice::Resume => self.menu = None,
-            Choice::Difficulty => self.settings.next_difficulty(),
-            Choice::Resolution => self.settings.next_scale(),
             // An app on a phone does not close itself.
             Choice::ToMain | Choice::Quit => {
-                self.session = Session::new(self.seed, 0.4, Start::Demo);
+                self.session = Session::preview(&self.settings.mission, self.seed);
                 self.open(Page::Main);
+            }
+            setting => {
+                if self.settings.adjust(setting, by) {
+                    self.session = Session::preview(&self.settings.mission, self.seed);
+                }
             }
         }
     }
@@ -475,10 +491,10 @@ impl Flow {
     pub(crate) fn update(&mut self, dt: f64, synth: &mut Synth) {
         if let (Some(mut screen), Some(tap)) = (self.menu, self.tap.take()) {
             let none = Menu::default();
-            let choice = screen.update(none, Some(tap), true, self.height, &self.settings);
+            let choice = screen.update(none, Some(tap), true, self.size, &self.settings);
             self.menu = Some(screen);
-            if let Some(choice) = choice {
-                self.choose(choice);
+            if let Some((choice, by)) = choice {
+                self.choose(choice, by);
             }
         } else if self.menu.is_none() && self.pads.pressed.contains(&Key::Pause) {
             self.pause();
@@ -494,12 +510,7 @@ impl Flow {
         };
         self.session.update(&controls, dt, synth);
         if self.menu.is_none() && self.session.is_over() {
-            let world = &self.session.world;
-            let page = Page::Over {
-                score: world.score(),
-                kills: world.kills(),
-            };
-            self.open(page);
+            self.open(Page::Over(self.session.result()));
         }
     }
 
@@ -519,6 +530,11 @@ pub struct TouchGame {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     device: wgpu::Device,
+    queue: wgpu::Queue,
+    splash: Option<Splash>,
+    progress: Arc<assets::Progress>,
+    /// Time since the start and the share of the bar that is shown.
+    waited: (f32, f32),
     loading: Option<Receiver<Result<Renderer, String>>>,
     renderer: Option<Renderer>,
     failure: Option<String>,
@@ -545,21 +561,31 @@ impl TouchGame {
         let (adapter, device, queue) = open_device(instance, Some(&surface))?;
         let mut config = surface
             .get_default_config(&adapter, size.0.max(1), size.1.max(1))
-            .ok_or("The graphics driver cannot draw into this screen.")?;
+            .ok_or("کارت گرافیک نمی‌تواند روی این صفحه رسم کند.")?;
         config.format = plain_format(&surface, &adapter, config.format);
         config.present_mode = wgpu::PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
 
         let (sender, receiver) = channel();
-        let their_device = device.clone();
+        let (their_device, their_queue) = (device.clone(), queue.clone());
+        let splash = Splash::new(&device, &queue, config.format);
+        let progress = Arc::new(assets::Progress::default());
+        let their_progress = Arc::clone(&progress);
         let format = config.format;
         let flow = Flow::new(size, insets, 7);
         let extent = picture_size(size, flow.settings.scale);
         std::thread::spawn(move || {
             let begun = std::time::Instant::now();
-            let renderer = assets::folder().and_then(|folder| {
-                Renderer::new(their_device, queue, format, extent, &folder, Detail::PHONE)
+            let renderer = assets::Store::open().and_then(|store| {
+                Renderer::new(
+                    (their_device, their_queue),
+                    format,
+                    extent,
+                    &store,
+                    Detail::PHONE,
+                    &their_progress,
+                )
             });
             log(&format!("loaded in {:.1} s", begun.elapsed().as_secs_f32()));
             // The game may have been closed in the meantime.
@@ -569,6 +595,10 @@ impl TouchGame {
             surface,
             config,
             device,
+            queue,
+            splash: Some(splash),
+            progress,
+            waited: (0.0, 0.0),
             loading: Some(receiver),
             renderer: None,
             failure: None,
@@ -613,11 +643,8 @@ impl TouchGame {
 
     /// Starts a mission at once, without the menu.
     pub fn start(&mut self, from_runway: bool) {
-        self.flow.start(if from_runway {
-            Start::Runway
-        } else {
-            Start::Air
-        });
+        self.flow.settings.mission.airborne = !from_runway;
+        self.flow.start();
     }
 
     /// Advances the game by the time since the last call and draws a frame.
@@ -628,14 +655,18 @@ impl TouchGame {
         if let Some(loading) = &self.loading {
             let result = match loading.try_recv() {
                 Ok(result) => result,
-                Err(TryRecvError::Empty) => return Status::Loading,
-                Err(TryRecvError::Disconnected) => {
-                    Err("The models could not be loaded.".to_owned())
+                Err(TryRecvError::Empty) => {
+                    self.draw_splash(dt as f32);
+                    return Status::Loading;
                 }
+                Err(TryRecvError::Disconnected) => Err("مدل‌های بازی بارگذاری نشد.".to_owned()),
             };
             self.loading = None;
             match result {
-                Ok(renderer) => self.renderer = Some(renderer),
+                Ok(renderer) => {
+                    self.renderer = Some(renderer);
+                    self.splash = None;
+                }
                 Err(reason) => {
                     log(&reason);
                     self.failure = Some(reason.clone());
@@ -650,6 +681,23 @@ impl TouchGame {
         self.govern(dt);
         self.draw();
         Status::Running
+    }
+
+    /// Shows the title while the models load.
+    fn draw_splash(&mut self, dt: f32) {
+        let Some(splash) = &mut self.splash else {
+            return;
+        };
+        let Ok(texture) = self.surface.get_current_texture() else {
+            return;
+        };
+        let (time, shown) = &mut self.waited;
+        *time += dt.min(0.1);
+        *shown += (self.progress.share() - *shown) * (dt * 5.0).min(1.0);
+        let view = texture.texture.create_view(&Default::default());
+        let size = (self.config.width, self.config.height);
+        splash.draw(&self.device, &self.queue, &view, size, (*shown, *time));
+        texture.present();
     }
 
     /// Lowers the resolution when the phone cannot keep up.
@@ -707,7 +755,7 @@ impl TouchGame {
             let s = size.1 as f32 / 1_080.0;
             let at = vec2(size.0 as f32 * 0.5, size.1 as f32 - 40.0 * s);
             let text = format!(
-                "BETA {}   {:.0} FPS",
+                "نسخهٔ آزمایشی {} • {:.0} فریم در ثانیه",
                 env!("CARGO_PKG_VERSION"),
                 1.0 / self.pace
             );
@@ -730,6 +778,7 @@ fn picture_size(screen: (u32, u32), scale: f32) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mission::Mode;
 
     const PHONE: (u32, u32) = (2_556, 1_179);
     const TABLET: (u32, u32) = (2_048, 1_536);
@@ -789,10 +838,23 @@ mod tests {
     }
 
     #[test]
+    fn peaceful_flights_need_no_weapon_buttons() {
+        let mut flow = Flow::new(PHONE, (177.0, 177.0), 7);
+        let mut inked = |mode| {
+            flow.settings.mission.mode = mode;
+            flow.start();
+            let mut canvas = Canvas::new();
+            flow.pads.draw(&mut canvas, PHONE.1, &flow.session);
+            canvas.vertices().len()
+        };
+        assert!(inked(Mode::Combat) > inked(Mode::Open));
+    }
+
+    #[test]
     fn a_tap_starts_a_mission_and_pause_stops_it() {
         let mut flow = Flow::new(PHONE, (177.0, 177.0), 7);
         let mut synth = Synth::new(48_000.0);
-        let first = flow.menu.expect("the menu is open").first_item(flow.height);
+        let first = flow.menu.expect("the menu is open").first_item(flow.size);
         flow.touch(1, Phase::Down, first);
         flow.update(0.016, &mut synth);
         assert!(flow.menu.is_none() && flow.session.gear_down);

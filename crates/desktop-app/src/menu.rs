@@ -1,8 +1,9 @@
-//! Main menu, pause menu and debriefing.
+//! Main menu, pause menu and debriefing, in Persian and from right to left.
 
 use glam::{Vec2, vec2};
 
 use crate::commands::Menu;
+use crate::mission::{Mission, Mode, craft_name};
 use crate::overlay::{AMBER, Align, BLUE, Canvas, Color, Margins, WHITE};
 
 /// What the menu is shown for.
@@ -10,19 +11,34 @@ use crate::overlay::{AMBER, Align, BLUE, Canvas, Color, Margins, WHITE};
 pub(crate) enum Page {
     Main,
     Pause,
-    Over { score: u32, kills: u32 },
+    /// The flight has ended; the result is `None` in peaceful modes.
+    Over(Option<(u32, u32)>),
 }
 
 /// What the player chose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Choice {
-    Runway,
-    Air,
-    Resume,
+    Start,
+    Mode,
+    Craft,
+    Airport,
+    Origin,
     Difficulty,
     Resolution,
+    Resume,
     ToMain,
     Quit,
+}
+
+impl Choice {
+    /// Whether the entry holds a value instead of leading somewhere.
+    fn adjusts(self) -> bool {
+        use Choice::{Airport, Craft, Difficulty, Mode, Origin, Resolution};
+        matches!(
+            self,
+            Mode | Craft | Airport | Origin | Difficulty | Resolution
+        )
+    }
 }
 
 /// Open menu with its selection.
@@ -38,9 +54,10 @@ pub(crate) struct Screen {
 pub(crate) struct Settings {
     pub(crate) difficulty: usize,
     pub(crate) scale: f32,
+    pub(crate) mission: Mission,
 }
 
-const LEVELS: [&str; 3] = ["ROOKIE", "VETERAN", "ACE"];
+const LEVELS: [&str; 3] = ["تازه‌کار", "کارکشته", "تک‌خال"];
 
 impl Settings {
     /// Difficulty for the simulation, `0..=1`.
@@ -48,51 +65,67 @@ impl Settings {
         [0.15, 0.5, 0.95][self.difficulty % 3]
     }
 
-    pub(crate) fn next_difficulty(&mut self) {
-        self.difficulty = (self.difficulty + 1) % LEVELS.len();
-    }
-
-    pub(crate) fn next_scale(&mut self) {
-        self.scale = if self.scale > 0.9 {
-            0.75
-        } else if self.scale > 0.6 {
-            0.5
-        } else {
-            1.0
-        };
+    /// Moves a setting forwards or backwards; tells whether it changed the
+    /// flight that the menu shows.
+    pub(crate) fn adjust(&mut self, choice: Choice, by: i32) -> bool {
+        match choice {
+            Choice::Mode => self.mission.next_mode(by),
+            Choice::Craft => self.mission.next_craft(by),
+            Choice::Airport => self.mission.next_airport(by),
+            Choice::Origin => self.mission.airborne ^= true,
+            Choice::Difficulty => {
+                let count = LEVELS.len() as i32;
+                self.difficulty = (self.difficulty as i32 + by).rem_euclid(count) as usize;
+            }
+            Choice::Resolution => {
+                self.scale = if self.scale > 0.9 {
+                    0.75
+                } else if self.scale > 0.6 {
+                    0.5
+                } else {
+                    1.0
+                };
+            }
+            _ => {}
+        }
+        matches!(
+            choice,
+            Choice::Mode | Choice::Craft | Choice::Airport | Choice::Origin
+        )
     }
 }
 
 const CONTROLS: [(&str, &str); 14] = [
-    ("PITCH / ROLL", "W S / A D  OR MOUSE"),
-    ("RUDDER", "Q E"),
-    ("THROTTLE", "SHIFT / CTRL"),
-    ("GUN", "SPACE / LEFT BUTTON"),
-    ("MISSILE", "M / RIGHT BUTTON"),
-    ("FLARES", "X"),
-    ("NEXT TARGET", "T"),
-    ("WEAPON", "TAB"),
-    ("GEAR / FLAPS", "G / F"),
-    ("WHEEL / AIR BRAKE", "B / H"),
-    ("CAMERA / LOOK", "V / HOLD C"),
-    ("MOUSE FLIGHT", "N"),
-    ("FULL SCREEN / STATS", "F11 / F3"),
-    ("MENU", "ESC"),
+    ("بالا و پایین / غلت", "[W] [S] / [A] [D] یا ماوس"),
+    ("سکان", "[Q] [E]"),
+    ("گاز", "[Shift] / [Ctrl]"),
+    ("مسلسل", "[Space] یا کلیک چپ"),
+    ("موشک", "[M] یا کلیک راست"),
+    ("شرارهٔ فریب", "[X]"),
+    ("هدف بعدی", "[T]"),
+    ("تعویض موشک", "[Tab]"),
+    ("ارابهٔ فرود / فلپ", "[G] / [F]"),
+    ("ترمز چرخ / ترمز هوایی", "[B] / [H]"),
+    ("دوربین / نگاه آزاد", "[V] / [C]"),
+    ("پرواز با ماوس", "[N]"),
+    ("تمام‌صفحه / آمار", "[F11] / [F3]"),
+    ("منو", "[Esc]"),
 ];
 
-const TOUCH_CONTROLS: [(&str, &str); 8] = [
-    ("LEFT THUMB", "STICK - PULL DOWN TO CLIMB"),
-    ("RIGHT LEVER", "THROTTLE - TOP IS AFTERBURNER"),
-    ("< >", "RUDDER AND STEERING"),
-    ("TGT", "NEXT TARGET"),
-    ("WPN", "INFRARED OR RADAR MISSILE"),
-    ("BRAKE", "WHEELS AND AIR BRAKE"),
-    ("VIEW", "COCKPIT AND OTHER CAMERAS"),
-    ("DRAG THE SKY", "LOOK AROUND"),
+const TOUCH_CONTROLS: [(&str, &str); 7] = [
+    ("شست چپ", "فرمان؛ برای اوج گرفتن پایین بکشید"),
+    ("اهرم راست", "گاز؛ بالای اهرم پس‌سوز است"),
+    ("پیکان‌ها", "سکان و هدایت روی زمین"),
+    ("هدف", "انتخاب هدف بعدی"),
+    ("ترمز", "ترمز چرخ و ترمز هوایی"),
+    ("دوربین", "نمای کابین و نماهای دیگر"),
+    ("کشیدن روی آسمان", "نگاه به اطراف"),
 ];
 
 /// Menus are larger on a small touch screen.
 const TOUCH_ZOOM: f32 = 1.3;
+/// Width of an entry in menu units.
+const WIDE: f32 = 640.0;
 
 impl Screen {
     pub(crate) fn new(page: Page) -> Self {
@@ -111,78 +144,97 @@ impl Screen {
         }
     }
 
-    /// Pixels per menu unit and left edge in units for a picture height.
-    fn scale(&self, height: f32) -> (f32, f32) {
-        self.touch.map_or((height / 1_080.0, 110.0), |margins| {
-            let s = height / 1_080.0 * TOUCH_ZOOM;
-            (s, 70.0 + margins.left * height / s)
-        })
+    /// Pixels per menu unit and right edge of the panel in units.
+    fn scale(&self, size: Vec2) -> (f32, f32) {
+        let zoom = if self.touch.is_some() {
+            TOUCH_ZOOM
+        } else {
+            1.0
+        };
+        // Narrow screens must still show the panel and part of the picture.
+        let s = (size.y / 1_080.0 * zoom).min(size.x / 1_000.0);
+        let margin = self
+            .touch
+            .map_or(96.0, |margins| 56.0 + margins.right * size.y / s);
+        (s, size.x / s - margin)
     }
 
     /// Centre of the first item in pixels.
     #[cfg(test)]
-    pub(crate) fn first_item(&self, height: f32) -> Vec2 {
-        let (low, size) = self.place(0, height);
-        (low + size * 0.5) * self.scale(height).0
+    pub(crate) fn first_item(&self, size: Vec2) -> Vec2 {
+        let (low, extent) = self.place(0, size);
+        (low + extent * 0.5) * self.scale(size).0
     }
 
-    fn items(&self, settings: &Settings) -> Vec<(String, Choice)> {
-        let missions = [
-            ("TAKEOFF & SCRAMBLE".to_owned(), Choice::Runway),
-            ("INSTANT AIR COMBAT".to_owned(), Choice::Air),
-        ];
-        let options = [
-            (
-                format!("DIFFICULTY: {}", LEVELS[settings.difficulty % 3]),
-                Choice::Difficulty,
-            ),
-            (
-                format!("3D RESOLUTION: {:.0}%", settings.scale * 100.0),
-                Choice::Resolution,
-            ),
-        ];
-        let mut items = Vec::new();
+    /// Entries with their label, value and meaning.
+    fn items(&self, settings: &Settings) -> Vec<(&'static str, String, Choice)> {
+        let plain = |label, choice| (label, String::new(), choice);
+        let mission = &settings.mission;
+        let level = LEVELS[settings.difficulty % LEVELS.len()].to_owned();
+        let resolution = format!("{:.0}%", settings.scale * 100.0);
+        let mut items = Vec::with_capacity(9);
         match self.page {
             Page::Main => {
-                items.extend(missions);
-                items.extend(options);
+                items.push(plain("شروع پرواز", Choice::Start));
+                items.push(("نوع پرواز", mission.mode.name().to_owned(), Choice::Mode));
+                if mission.mode == Mode::Open {
+                    let name = craft_name(mission.craft).to_owned();
+                    items.push(("هواپیما", name, Choice::Craft));
+                }
+                if !mission.in_orbit() {
+                    let name = mission.airport().name.to_owned();
+                    items.push(("فرودگاه", name, Choice::Airport));
+                }
+                let origin = match (mission.airborne, mission.mode) {
+                    (false, _) => "باند فرودگاه",
+                    (true, Mode::Space) => "مدار زمین",
+                    (true, _) => "در آسمان",
+                };
+                items.push(("شروع از", origin.to_owned(), Choice::Origin));
+                if mission.mode == Mode::Combat {
+                    items.push(("درجهٔ سختی", level, Choice::Difficulty));
+                }
+                items.push(("وضوح تصویر", resolution, Choice::Resolution));
                 if self.touch.is_none() {
-                    items.push(("QUIT".to_owned(), Choice::Quit));
+                    items.push(plain("خروج از بازی", Choice::Quit));
                 }
             }
             Page::Pause => {
-                items.push(("RESUME".to_owned(), Choice::Resume));
-                items.extend(options);
-                items.push(("MAIN MENU".to_owned(), Choice::ToMain));
+                items.push(plain("ادامهٔ پرواز", Choice::Resume));
+                items.push(("وضوح تصویر", resolution, Choice::Resolution));
+                items.push(plain("منوی اصلی", Choice::ToMain));
             }
-            Page::Over { .. } => {
-                items.extend(missions);
-                items.push(("MAIN MENU".to_owned(), Choice::ToMain));
+            Page::Over(_) => {
+                items.push(plain("پرواز دوباره", Choice::Start));
+                items.push(plain("منوی اصلی", Choice::ToMain));
             }
         }
         items
     }
 
     /// Top left corner and size of an item in menu units.
-    fn place(&self, index: usize, height: f32) -> (Vec2, Vec2) {
-        let top = if self.touch.is_some() { 330.0 } else { 420.0 };
-        let left = self.scale(height).1;
+    fn place(&self, index: usize, size: Vec2) -> (Vec2, Vec2) {
+        let top = if self.touch.is_some() { 268.0 } else { 400.0 };
+        let right = self.scale(size).1;
         (
-            vec2(left, top + 66.0 * index as f32),
-            vec2(560.0, if self.touch.is_some() { 60.0 } else { 52.0 }),
+            vec2(right - WIDE, top + 66.0 * index as f32),
+            vec2(WIDE, if self.touch.is_some() { 60.0 } else { 54.0 }),
         )
     }
 
     /// Handles input; `pointer` is the mouse position if it moved or clicked.
+    ///
+    /// Returns the chosen entry and the direction in which its value moves.
     pub(crate) fn update(
         &mut self,
         menu: Menu,
         pointer: Option<Vec2>,
         click: bool,
-        height: f32,
+        size: Vec2,
         settings: &Settings,
-    ) -> Option<Choice> {
+    ) -> Option<(Choice, i32)> {
         let items = self.items(settings);
+        self.selected = self.selected.min(items.len() - 1);
         if menu.down {
             self.selected = (self.selected + 1) % items.len();
         }
@@ -190,84 +242,146 @@ impl Screen {
             self.selected = (self.selected + items.len() - 1) % items.len();
         }
         let hovered = pointer.and_then(|p| {
-            let p = p / self.scale(height).0;
+            let p = p / self.scale(size).0;
             (0..items.len()).find(|i| {
-                let (low, size) = self.place(*i, height);
-                p.cmpge(low).all() && p.cmple(low + size).all()
+                let (low, extent) = self.place(*i, size);
+                p.cmpge(low).all() && p.cmple(low + extent).all()
             })
         });
         if let Some(index) = hovered {
             self.selected = index;
         }
         if menu.back && self.page == Page::Pause {
-            return Some(Choice::Resume);
+            return Some((Choice::Resume, 1));
         }
-        let choice = items[self.selected].1;
-        let side = menu.left || menu.right;
-        let adjusts = matches!(choice, Choice::Difficulty | Choice::Resolution);
-        let accepted = menu.accept || (click && hovered.is_some()) || (side && adjusts);
-        accepted.then_some(choice)
+        let choice = items[self.selected].2;
+        if choice.adjusts() && (menu.left || menu.right) {
+            // Text runs to the left, so left means forwards.
+            return Some((choice, if menu.left { 1 } else { -1 }));
+        }
+        let accepted = menu.accept || (click && hovered.is_some());
+        accepted.then_some((choice, 1))
     }
 
     pub(crate) fn draw(&self, canvas: &mut Canvas, size: (u32, u32), settings: &Settings) {
-        let (width, height) = (size.0 as f32, size.1 as f32);
-        let (s, left) = self.scale(height);
+        let extent = vec2(size.0 as f32, size.1 as f32);
+        let (s, right) = self.scale(extent);
         // Titles stand higher on a touch screen, which shows fewer lines.
-        let raise = if self.touch.is_some() { 100.0 } else { 0.0 };
-        let faint: Color = [0.8, 0.88, 1.0, 0.72];
-        canvas.bar(Vec2::ZERO, vec2(width, height), [0.0, 0.01, 0.03, 0.28]);
+        let raise = if self.touch.is_some() { 132.0 } else { 0.0 };
+        let faint: Color = [0.80, 0.88, 1.0, 0.78];
+        canvas.bar(Vec2::ZERO, extent, [0.0, 0.01, 0.03, 0.18]);
+        let edge = (right - WIDE - 48.0) * s;
+        canvas.bar(vec2(edge, 0.0), extent, [0.0, 0.012, 0.03, 0.60]);
         canvas.bar(
-            Vec2::ZERO,
-            vec2((left + 610.0) * s, height),
-            [0.0, 0.012, 0.03, 0.45],
+            vec2(edge - 3.0 * s, 0.0),
+            vec2(edge, extent.y),
+            [1.0, 0.66, 0.2, 0.55],
         );
-        let at = |x: f32, y: f32| vec2(left + x, y - raise) * s;
+        let at = |x: f32, y: f32| vec2(right - x, y - raise) * s;
         let (title, note) = match self.page {
-            Page::Main => (
-                "AIR DOMINION".to_owned(),
-                "COASTAL AIR SUPERIORITY".to_owned(),
+            Page::Main => ("فرمانروایی آسمان", settings.mission.mode.note().to_owned()),
+            Page::Pause => ("توقف", "پرواز متوقف شده است".to_owned()),
+            Page::Over(Some((score, kills))) => (
+                "پایان مأموریت",
+                format!("امتیاز {score}  •  سرنگونی {kills}"),
             ),
-            Page::Pause => ("PAUSED".to_owned(), "MISSION ON HOLD".to_owned()),
-            Page::Over { score, kills } => (
-                "MISSION OVER".to_owned(),
-                format!("SCORE {score}   KILLS {kills}"),
-            ),
+            Page::Over(None) => ("پایان پرواز", "هواپیما از دست رفت".to_owned()),
         };
         canvas.weight = 0.15;
-        canvas.text(at(0.0, 200.0), 60.0 * s, Align::Left, WHITE, &title);
+        if self.page == Page::Main && self.touch.is_none() {
+            canvas.text(
+                at(0.0, 128.0),
+                19.0 * s,
+                Align::Right,
+                AMBER,
+                "AIR DOMINION",
+            );
+        }
+        canvas.text(at(0.0, 186.0), 56.0 * s, Align::Right, WHITE, title);
         canvas.weight = 0.13;
-        canvas.bar(at(0.0, 288.0), at(140.0, 293.0), AMBER);
-        canvas.text(at(0.0, 316.0), 19.0 * s, Align::Left, faint, &note);
-        for (index, (text, _)) in self.items(settings).iter().enumerate() {
-            let (low, extent) = self.place(index, height);
+        canvas.bar(at(140.0, 292.0), at(0.0, 297.0), AMBER);
+        canvas.text(at(0.0, 326.0), 18.0 * s, Align::Right, faint, &note);
+        for (index, (label, value, choice)) in self.items(settings).iter().enumerate() {
+            let (low, extent) = self.place(index, extent);
+            let high = low + extent;
             let active = index == self.selected;
             if active {
-                canvas.bar(low * s, (low + extent) * s, [1.0, 0.66, 0.2, 0.16]);
-                canvas.bar(low * s, (low + vec2(5.0, extent.y)) * s, AMBER);
+                canvas.bar(low * s, high * s, [1.0, 0.66, 0.2, 0.17]);
+                canvas.bar(vec2(high.x - 5.0, low.y) * s, high * s, AMBER);
+            } else {
+                canvas.bar(low * s, high * s, [0.6, 0.75, 1.0, 0.05]);
             }
             let color = if active { AMBER } else { WHITE };
-            let place = (low + vec2(24.0, 16.0)) * s;
-            canvas.text(place, 21.0 * s, Align::Left, color, text);
+            let y = low.y + (extent.y - 20.0) * 0.5;
+            canvas.weight = if choice.adjusts() { 0.13 } else { 0.15 };
+            let place = vec2(high.x - 24.0, y) * s;
+            canvas.text(place, 20.0 * s, Align::Right, color, label);
+            canvas.weight = 0.13;
+            if choice.adjusts() {
+                let middle = low.x + 200.0;
+                let place = vec2(middle, y + 1.0) * s;
+                canvas.text(place, 18.0 * s, Align::Centre, color, value);
+                let level = low.y + extent.y * 0.5;
+                for side in [-1.0, 1.0] {
+                    let tip = vec2(middle + side * 180.0, level);
+                    let back = vec2(-side * 9.0, 9.0);
+                    let points = [tip + back, tip, tip + vec2(back.x, -back.y)].map(|p| p * s);
+                    canvas.path(&points, 2.4 * s, if active { AMBER } else { faint });
+                }
+            }
         }
-        let (rows, right, top) = self.touch.map_or(
-            (&CONTROLS[..], width - 110.0 * s, height - 480.0 * s),
-            |margins| {
-                let right = width - (margins.right * height + 60.0 * s);
-                (&TOUCH_CONTROLS[..], right, height - 420.0 * s)
-            },
+        self.controls(canvas, extent, s, settings);
+        let brand = "ساخته‌شده توسط سیانت — cianet.ir";
+        let place = vec2(right * s, extent.y - 46.0 * s);
+        canvas.text(place, 14.0 * s, Align::Right, faint, brand);
+    }
+
+    /// Lists the controls at the lower left.
+    fn controls(&self, canvas: &mut Canvas, size: Vec2, s: f32, settings: &Settings) {
+        let faint: Color = [0.80, 0.88, 1.0, 0.85];
+        let armed = settings.mission.mode == Mode::Combat;
+        let touch = self.touch.is_some();
+        let rows: Vec<&(&str, &str)> = if touch {
+            TOUCH_CONTROLS
+                .iter()
+                .filter(|row| armed || row.0 != "هدف")
+                .collect()
+        } else {
+            // Weapons mean nothing in a peaceful flight.
+            let weapons = 3..=7;
+            let keep = |index: usize| armed || !weapons.contains(&index);
+            let rows = CONTROLS.iter().enumerate();
+            rows.filter(|(i, _)| keep(*i)).map(|(_, row)| row).collect()
+        };
+        let left = self.touch.map_or(72.0 * s, |m| m.left * size.y + 48.0 * s);
+        let (wide, line, small) = if touch {
+            (520.0, 33.0, 14.0)
+        } else {
+            (500.0, 29.0, 13.5)
+        };
+        let room = (self.scale(size).1 - WIDE - 72.0) * s - left;
+        if room < wide * s {
+            return;
+        }
+        let high = vec2(left + wide * s, size.y - 48.0 * s);
+        let low = vec2(left, high.y - (rows.len() as f32 * line + 76.0) * s);
+        canvas.bar(low, high, [0.0, 0.012, 0.03, 0.50]);
+        let right = high.x - 22.0 * s;
+        let top = low.y + 20.0 * s;
+        canvas.weight = 0.15;
+        canvas.text(
+            vec2(right, top),
+            17.0 * s,
+            Align::Right,
+            BLUE,
+            "راهنمای کنترل‌ها",
         );
-        let split = if self.touch.is_some() { 420.0 } else { 330.0 };
-        canvas.text(vec2(right, top), 17.0 * s, Align::Right, BLUE, "CONTROLS");
-        for (row, (what, keys)) in rows.iter().enumerate() {
-            let y = top + (38.0 + 27.0 * row as f32) * s;
-            canvas.text(
-                vec2(right - split * s, y),
-                13.0 * s,
-                Align::Right,
-                faint,
-                what,
-            );
-            canvas.text(vec2(right, y), 13.0 * s, Align::Right, WHITE, keys);
+        canvas.weight = 0.13;
+        for (row, (what, keys)) in rows.into_iter().enumerate() {
+            let y = top + (42.0 + line * row as f32) * s;
+            canvas.text(vec2(right, y), small * s, Align::Right, faint, what);
+            let place = vec2(left + 22.0 * s, y);
+            canvas.text(place, small * s, Align::Left, WHITE, keys);
         }
     }
 }
@@ -276,13 +390,18 @@ impl Screen {
 mod tests {
     use super::*;
 
-    const SETTINGS: Settings = Settings {
-        difficulty: 1,
-        scale: 1.0,
-    };
+    const SIZE: Vec2 = vec2(1_920.0, 1_080.0);
+
+    fn settings() -> Settings {
+        Settings {
+            difficulty: 1,
+            scale: 1.0,
+            mission: Mission::default(),
+        }
+    }
 
     #[test]
-    fn both_missions_start_from_the_main_menu() {
+    fn a_flight_starts_from_the_main_menu() {
         let accept = Menu {
             accept: true,
             ..Menu::default()
@@ -292,32 +411,72 @@ mod tests {
             ..Menu::default()
         };
         let mut screen = Screen::new(Page::Main);
-        let choice = screen.update(accept, None, false, 1_080.0, &SETTINGS);
-        assert_eq!(choice, Some(Choice::Runway));
-        assert_eq!(screen.update(down, None, false, 1_080.0, &SETTINGS), None);
-        let choice = screen.update(accept, None, false, 1_080.0, &SETTINGS);
-        assert_eq!(choice, Some(Choice::Air));
+        let choice = screen.update(accept, None, false, SIZE, &settings());
+        assert_eq!(choice, Some((Choice::Start, 1)));
+        assert_eq!(screen.update(down, None, false, SIZE, &settings()), None);
+        let left = Menu {
+            left: true,
+            ..Menu::default()
+        };
+        let choice = screen.update(left, None, false, SIZE, &settings());
+        assert_eq!(choice, Some((Choice::Mode, 1)));
     }
 
     #[test]
-    fn clicks_outside_the_items_do_nothing() {
+    fn clicks_count_on_the_items_at_the_right() {
         let mut screen = Screen::new(Page::Main);
-        let mut click = |x, y| {
+        let mut click = |at| {
             let menu = Menu::default();
-            screen.update(menu, Some(vec2(x, y)), true, 540.0, &SETTINGS)
+            screen.update(menu, Some(at), true, SIZE, &settings())
         };
-        assert_eq!(click(900.0, 100.0), None);
-        assert_eq!(click(100.0, 255.0), Some(Choice::Air));
+        assert_eq!(click(vec2(300.0, 420.0)), None);
+        let first = Screen::new(Page::Main).first_item(SIZE);
+        assert!(first.x > SIZE.x / 2.0, "the menu reads from the right");
+        assert_eq!(click(first), Some((Choice::Start, 1)));
+        assert_eq!(click(first + vec2(0.0, 66.0)), Some((Choice::Mode, 1)));
     }
 
     #[test]
     fn settings_cycle() {
-        let mut settings = SETTINGS;
-        settings.next_difficulty();
+        let mut settings = settings();
+        settings.adjust(Choice::Difficulty, 1);
         assert_eq!(settings.difficulty(), 0.95);
         for _ in 0..3 {
-            settings.next_scale();
+            assert!(!settings.adjust(Choice::Resolution, 1));
         }
         assert_eq!(settings.scale, 1.0);
+        assert!(settings.adjust(Choice::Mode, 1));
+        assert_eq!(settings.mission.mode, Mode::Open);
+    }
+
+    #[test]
+    fn peaceful_modes_have_no_difficulty() {
+        let screen = Screen::new(Page::Main);
+        let mut settings = settings();
+        let has = |settings: &Settings, wanted| {
+            screen.items(settings).iter().any(|item| item.2 == wanted)
+        };
+        assert!(has(&settings, Choice::Difficulty) && !has(&settings, Choice::Craft));
+        settings.adjust(Choice::Mode, 1);
+        assert!(!has(&settings, Choice::Difficulty) && has(&settings, Choice::Craft));
+    }
+
+    #[test]
+    fn everything_fits_on_the_screens() {
+        for (size, touch) in [((1_920, 1_080), false), ((2_556, 1_179), true)] {
+            let mut screen = Screen::new(Page::Main);
+            if touch {
+                let margin = 0.15;
+                screen = screen.with_touch(Margins {
+                    left: margin,
+                    right: margin,
+                });
+            }
+            let extent = vec2(size.0 as f32, size.1 as f32);
+            let last = screen.items(&settings()).len() - 1;
+            let (low, item) = screen.place(last, extent);
+            let bottom = (low + item) * screen.scale(extent).0;
+            assert!(bottom.y < extent.y - 50.0, "{bottom} of {extent}");
+        }
     }
 }

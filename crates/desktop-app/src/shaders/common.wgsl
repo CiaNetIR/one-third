@@ -14,6 +14,11 @@ struct Globals {
     light: array<vec4f, 4>,        // position and radius of flashes and flames
     light_color: array<vec4f, 4>,
     sh: array<vec4f, 9>,
+    space: vec4f,       // share of space, dip of the horizon, share of painted clouds, height of the ground below
+    wrap: vec4f,        // camera position in the cell of the fine noise
+    window: vec4f,      // centre of the fine land map and its inverse size
+    field: vec4f,       // nearest airfield relative to the camera, sine and cosine of its heading
+    cell: vec4f,        // district of the camera, and the camera inside it
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -23,17 +28,61 @@ struct Globals {
 @group(0) @binding(4) var noise_map: texture_2d<f32>;
 @group(0) @binding(5) var land_map: texture_2d<f32>;    // height, sun visibility
 @group(0) @binding(6) var cloud_noise: texture_3d<f32>;
+@group(0) @binding(7) var far_map: texture_2d<f32>;     // the same for the whole map, and greenery
+@group(0) @binding(8) var earth_map: texture_2d<f32>;   // height by longitude and latitude
 
 const PI = 3.14159265;
-const LAND_SIZE = 81920.0;
+const ROOT_SIZE = 655360.0;
+const ROOT = vec2f(0.0, -163840.0);
+// The Iran map: its centre and half its side.
+const IRAN = vec2f(0.0, -215000.0);
+const IRAN_HALF = 163840.0;
+// Radius of the bent ground and the distance up to which it stays flat.
+const EARTH = 1061000.0;
+const FLAT = 4000.0;
+// Fine noise repeats after this distance, which keeps numbers small.
+const WRAP = 8192.0;
 const CLOUD_BASE = 1750.0;
 const CLOUD_TOP = 3500.0;
 
-fn sky(dir: vec3f, lod: f32) -> vec3f {
+// Puts a point on the round Earth; see globe.rs.
+fn bend(rel: vec3f) -> vec3f {
+    let s = length(rel.xz);
+    let beyond = s - FLAT;
+    if (beyond <= 0.0) { return rel; }
+    let camera = max(g.camera.y, 0.0);
+    let height = EARTH + camera + rel.y;
+    let angle = beyond / (EARTH + camera);
+    let half_ = sin(angle * 0.5);
+    let k = (FLAT + height * sin(angle)) / s;
+    return vec3f(rel.x * k, rel.y - height * 2.0 * half_ * half_, rel.z * k);
+}
+
+// The same for a point of a rigid body with a given centre.
+fn bend_rigid(centre: vec3f, rel: vec3f) -> vec3f {
+    let s = length(centre.xz);
+    let beyond = s - FLAT;
+    if (beyond <= 0.0) { return rel; }
+    let v = rel - centre;
+    let tilt = sin(beyond / (EARTH + max(g.camera.y, 0.0)));
+    return bend(centre) + v - vec3f(0.0, dot(v.xz, centre.xz / s) * tilt, 0.0);
+}
+
+fn air(dir: vec3f, lod: f32) -> vec3f {
     let elevation = asin(clamp(dir.y, -1.0, 1.0)) / (0.5 * PI);
     let v = 0.5 - 0.5 * sign(elevation) * sqrt(abs(elevation));
     let u = atan2(dir.x, -dir.z) / (2.0 * PI) + 0.5;
     return textureSampleLevel(sky_map, tiled, vec2f(u, clamp(v, 0.004, 0.996)), lod).rgb;
+}
+
+fn sky(dir: vec3f, lod: f32) -> vec3f {
+    if (g.space.x <= 0.0) { return air(dir, lod); }
+    // Above the air only a thin blue band is left over the horizon.
+    let up = asin(clamp(dir.y, -1.0, 1.0)) + g.space.y;
+    let c = air(vec3f(dir.x, sin(clamp(up, -1.57, 1.57)), dir.z), lod);
+    let band = exp(-max(up, 0.0) / mix(0.30, 0.016, g.space.x));
+    let thin = select(c * band * mix(vec3f(1.0), vec3f(0.45, 0.80, 1.35), g.space.x), c * 0.8, up < 0.0);
+    return mix(c, thin, g.space.x);
 }
 
 fn irradiance(n: vec3f) -> vec3f {
@@ -41,28 +90,49 @@ fn irradiance(n: vec3f) -> vec3f {
         + (g.sh[1].rgb * n.y + g.sh[2].rgb * n.z + g.sh[3].rgb * n.x) * 0.488603
         + (g.sh[4].rgb * n.x * n.y + g.sh[5].rgb * n.y * n.z + g.sh[7].rgb * n.x * n.z) * 1.092548
         + g.sh[6].rgb * 0.315392 * (3.0 * n.z * n.z - 1.0) + g.sh[8].rgb * 0.546274 * (n.x * n.x - n.y * n.y);
-    return max(e, vec3f(0.0));
+    // In space only the Earth below adds to the sun.
+    let left = mix(1.0, 0.10 + 0.55 * max(-n.y, 0.0), g.space.x);
+    return max(e, vec3f(0.0)) * left;
 }
 
-fn land(world: vec2f) -> vec2f {
-    return textureSampleLevel(land_map, clamped, world / LAND_SIZE + 0.5, 0.0).rg;
+fn country(world: vec2f) -> vec4f {
+    return textureSampleLevel(far_map, clamped, (world - ROOT) / ROOT_SIZE + 0.5, 0.0);
 }
+
+// Height of the ground and visibility of the sun.
+fn land(world: vec2f) -> vec2f {
+    let q = (world - g.window.xy) * g.window.z;
+    let edge = max(abs(q.x), abs(q.y));
+    if (edge >= 0.5) { return country(world).rg; }
+    let near = textureSampleLevel(land_map, clamped, q + 0.5, 0.0).rg;
+    if (edge < 0.46) { return near; }
+    return mix(near, country(world).rg, smoothstep(0.46, 0.5, edge));
+}
+
+// Scale of a noise layer that repeats with the wrapped coordinates.
+fn whole(scale: f32) -> f32 { return WRAP / round(WRAP / scale); }
 
 // Optical depth of haze between the camera and a point.
 fn haze(rel: vec3f) -> f32 {
-    let d = length(rel);
-    let k = 1.0 / 1600.0;
-    let h0 = max(g.camera.y, 0.0);
-    let dh = rel.y;
-    let mean = exp(-h0 * k) * select((1.0 - exp(-clamp(dh * k, -20.0, 60.0))) / (dh * k), 1.0, abs(dh * k) < 1e-3);
-    return d * (1.45e-5 * mean + 3.0e-6);
+    let h = max(g.camera.y, 0.0);
+    let low = column(h, rel.y, 1.0 / 1600.0);
+    let high = column(h, rel.y, 1.0 / 8000.0);
+    return length(rel) * (1.45e-5 * low + 3.0e-6 * high * (1.0 + 1.5 * g.space.x));
+}
+
+// Mean density of an exponential layer along a path that climbs by dh.
+fn column(h: f32, dh: f32, k: f32) -> f32 {
+    let a = exp(-min(h * k, 60.0));
+    if (abs(dh * k) < 1e-2) { return a * (1.0 - 0.5 * dh * k); }
+    let b = exp(-min(max(h + dh, 0.0) * k, 60.0));
+    return (a - b) / (dh * k);
 }
 
 fn aerial(color: vec3f, rel: vec3f) -> vec3f {
     let dir = normalize(rel);
     let t = exp(-haze(rel) * vec3f(0.75, 1.0, 1.35));
     let mie = pow(max(dot(dir, g.sun.xyz), 0.0), 12.0);
-    let glow = sky(normalize(vec3f(dir.x, max(dir.y, 0.015), dir.z)), 2.0) * (0.92 + 0.35 * mie);
+    let glow = air(normalize(vec3f(dir.x, max(dir.y, 0.015), dir.z)), 2.0) * (0.92 + 0.35 * mie);
     return color * t + glow * (1.0 - t);
 }
 
@@ -88,6 +158,42 @@ fn cloud_shadow(world: vec3f) -> f32 {
     let lift = max(CLOUD_BASE + 500.0 - world.y, 0.0) / max(g.sun.y, 0.05);
     let c = weather(world.xz + g.sun.xz * lift);
     return mix(1.0, 0.30, smoothstep(0.15, 0.75, c) * clamp((CLOUD_TOP - world.y) / 1200.0, 0.0, 1.0));
+}
+
+// Clouds as paint, for views from above the weather.
+fn overcast(color: vec3f, world: vec2f) -> vec3f {
+    if (g.space.z <= 0.0) { return color; }
+    let a = textureSampleLevel(noise_map, tiled, world / 187000.0 + 0.21, 0.0).r;
+    let b = textureSampleLevel(noise_map, tiled, world / 47000.0 + a * 0.6, 1.0).g;
+    let c = textureSampleLevel(noise_map, tiled, world / 11000.0 + b * 0.5, 2.0).b;
+    let cover = smoothstep(0.50, 0.74, a * 0.52 + b * 0.36 + c * 0.24 - 0.05);
+    let lit = g.sun_color.rgb * max(g.sun.y, 0.0) / PI * (0.62 + 0.4 * c) + irradiance(vec3f(0.0, -1.0, 0.0)) * 0.1;
+    return mix(color, lit, cover * 0.88 * g.space.z);
+}
+
+// Colour of the Earth outside the map, from a small map of the whole planet.
+fn planet(world: vec2f) -> vec3f {
+    // The map shrinks distances from Tehran; undo that to find the place.
+    let d = vec2f(world.x + 32000.0, -world.y - 267000.0) / 1000.0;
+    let r = max(length(d), 0.01);
+    let a = (3.0 * r + 4.0 * r * r / (r + 40.0)) / 6371.0;
+    let b = d / r;
+    let sin0 = 0.58354; let cos0 = 0.81209;
+    let sin_lat = clamp(sin0 * cos(a) + cos0 * sin(a) * b.y, -1.0, 1.0);
+    let lat = asin(sin_lat);
+    let lon = 0.89623 + atan2(b.x * sin(a) * cos0, cos(a) - sin0 * sin_lat);
+    let wobble = textureSampleLevel(noise_map, tiled, world / 61000.0, 0.0).rg - 0.5;
+    let uv = vec2f(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI) + wobble * vec2f(0.0030, 0.0050);
+    let h = textureSampleLevel(earth_map, tiled, uv, 0.0).r;
+    let n = textureSampleLevel(noise_map, tiled, world / 23000.0, 0.0);
+    let dry = smoothstep(0.17, 0.26, lat) * smoothstep(0.76, 0.62, lat);
+    var soil = mix(vec3f(0.060, 0.085, 0.030), vec3f(0.33, 0.255, 0.165), clamp(dry * 1.15 + (n.r - 0.5) * 0.5, 0.0, 1.0));
+    soil = mix(soil, vec3f(0.19, 0.155, 0.12), smoothstep(700.0, 2600.0, h) * 0.6) * (0.72 + 0.55 * n.g);
+    soil = mix(soil, vec3f(0.75, 0.78, 0.82), smoothstep(3300.0, 4300.0, h + n.b * 900.0) + smoothstep(1.02, 1.15, lat));
+    let shelf = smoothstep(-260.0, 0.0, h);
+    let sea = mix(vec3f(0.006, 0.020, 0.042), vec3f(0.020, 0.085, 0.095), shelf * shelf);
+    let light = g.sun_color.rgb * max(g.sun.y, 0.0) / PI + irradiance(vec3f(0.0, 1.0, 0.0)) / PI;
+    return mix(sea * 1.4, soil, smoothstep(-25.0, 25.0, h + (n.b - 0.5) * 90.0)) * light;
 }
 
 fn ggx(nh: f32, a: f32) -> f32 {

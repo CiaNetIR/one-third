@@ -6,45 +6,52 @@ const SWELL = array<vec4f, 6>(
     vec4f(0.90, -0.44, 31.0, 0.17), vec4f(0.20, 0.98, 21.0, 0.11), vec4f(0.70, 0.71, 13.5, 0.075));
 
 @vertex fn vs(@builtin(vertex_index) index: u32) -> VOut {
-    // Polar grid around the camera, with rings that grow geometrically.
-    let quad = index / 6u;
-    let corner = array<vec2u, 6>(vec2u(0u, 0u), vec2u(1u, 0u), vec2u(1u, 1u), vec2u(0u, 0u), vec2u(1u, 1u), vec2u(0u, 1u))[index % 6u];
-    let sector = quad % 384u + corner.y;
-    let ring = quad / 384u + corner.x;
-    let r = select(1.6 * exp(f32(ring) * 0.0463), 0.0, ring == 0u);
-    let a = f32(sector) * 6.2831853 / 384.0;
-    let world = g.camera.xz + r * vec2f(cos(a), sin(a));
+    // Polar grid around the camera, with rings that grow geometrically. From
+    // high above it starts wider and reaches the horizon.
+    let sector = index % 321u;
+    let ring = index / 321u;
+    let first = max(1.6, g.camera.y * 0.02);
+    let last = clamp(1.25 * sqrt(2.0 * EARTH * max(g.camera.y, 0.0)) + 12000.0, 150000.0, 700000.0);
+    let r = select(first * pow(last / first, f32(ring) / 230.0), 0.0, ring == 0u);
+    let a = f32(sector) * 6.2831853 / 320.0;
+    let around = r * vec2f(cos(a), sin(a));
+    let world = g.camera.xz + around;
+    let near = g.wrap.xy + around;
     let deep = clamp(-land(world).x / 14.0, 0.06, 1.0);
     let spacing = max(r * 0.05, 0.5);
-    var p = vec3f(world.x, 0.0, world.y);
+    var p = vec3f(around.x, -g.camera.y, around.y);
     var crest = 0.0;
     for (var i = 0; i < 6; i++) {
         let w = SWELL[i];
         let k = 6.2831853 / w.z;
         let amp = w.w * deep * exp(-pow(spacing * k * 0.32, 2.0));
-        let phase = k * dot(w.xy, world) - sqrt(9.81 * k) * g.camera.w;
+        let phase = k * dot(w.xy, near) - sqrt(9.81 * k) * g.camera.w;
         p += vec3f(-w.x * 0.75 * amp * sin(phase), amp * cos(phase), -w.y * 0.75 * amp * sin(phase));
         crest += amp * cos(phase);
     }
-    let rel = p - g.camera.xyz;
-    return VOut(g.view_proj * vec4f(rel, 1.0), rel, world, crest);
+    return VOut(g.view_proj * vec4f(bend(p), 1.0), p, around, crest);
 }
 
 @fragment fn fs(i: VOut) -> @location(0) vec4f {
-    let world = i.flat_pos;
+    // Waves use the wrapped position, everything large the true one.
+    let place = g.camera.xz + i.flat_pos;
+    let world = g.wrap.xy + i.flat_pos;
+    let rim = max(abs(place.x - IRAN.x), abs(place.y - IRAN.y)) - IRAN_HALF;
+    let away = smoothstep(4000.0, 9000.0, g.camera.y);
+    if (rim > 0.0 && length(place) > 60000.0 && away > dither(i.clip.xy)) { discard; }
     let d = length(i.rel);
     let v = -i.rel / d;
     let t = g.camera.w;
     // Footprint of a pixel on the water; finer waves turn into roughness.
     let pixel = d * 1.15 * g.size.w;
     let along = pixel / max(v.y, 0.03);
-    let depth_here = land(world).x;
+    let depth_here = land(place).x;
     let deep = clamp(-depth_here / 14.0, 0.10, 1.0);
-    let gust = 0.72 + 0.6 * textureSampleLevel(noise_map, tiled, (world + t * vec2f(6.0, 4.0)) / 1700.0, 0.0).g;
+    let gust = 0.72 + 0.6 * textureSampleLevel(noise_map, tiled, (place + t * vec2f(6.0, 4.0)) / 1700.0, 0.0).g;
 
     // Bent and patchy wave trains hide the regular sum of sines from afar.
-    let warp = (textureSampleLevel(noise_map, tiled, world / 1300.0, 0.0).gb - 0.5) * 150.0;
-    let patches = textureSampleLevel(noise_map, tiled, world / 640.0 + vec2f(t * 0.002, 0.3), 0.0).rg;
+    let warp = (textureSampleLevel(noise_map, tiled, place / 1300.0, 0.0).gb - 0.5) * 150.0;
+    let patches = textureSampleLevel(noise_map, tiled, place / 640.0 + vec2f(t * 0.002, 0.3), 0.0).rg;
     let calm = exp(-d / 5200.0);
     var slope = vec2f(0.0);
     var lost = 0.0;
@@ -52,6 +59,8 @@ const SWELL = array<vec4f, 6>(
     var angle = 0.64;
     var length_ = 118.0;
     for (var k = 0; k < 26; k++) {
+        // Waves far below the size of a pixel only roughen the surface.
+        if (length_ < pixel * 1.2) { lost += 0.00042 * f32(26 - k) * gust; break; }
         // Directions spread around the wind; energy falls towards ripples.
         let spread = sin(f32(k) * 2.399963 + 0.7) * (0.35 + 0.9 * clamp(1.0 - length_ / 60.0, 0.0, 1.0));
         let dir = vec2f(cos(angle + spread), sin(angle + spread));
@@ -87,7 +96,7 @@ const SWELL = array<vec4f, 6>(
     r = normalize(r);
     var reflected = sky(r, clamp(sigma * 14.0, 0.0, 4.0));
 
-    let lit = cloud_shadow(vec3f(world.x, 0.0, world.y)) * mix(land(world).y, 1.0, 0.0);
+    let lit = cloud_shadow(vec3f(place.x, 0.0, place.y)) * land(place).y;
     // Sun glint: Gaussian facet slopes around the mirror direction.
     let half_ = normalize(g.sun.xyz + v);
     let hs = -half_.xz / max(half_.y, 0.05) - slope * 1.0;
@@ -126,5 +135,6 @@ const SWELL = array<vec4f, 6>(
     let lace_foam = smoothstep(3.0, 0.3, bed) * smoothstep(0.55, 0.72, lace3.g * 0.6 + lace2.b * 0.5) * exp(-pixel * 3.0);
     let foam = clamp(caps * web * 1.4 + surf * web * 1.25 + edge * 0.85 + lace_foam * 0.55, 0.0, 1.0) * step(depth_here, 2.0);
     color = mix(color, (g.sun_color.rgb * lit * max(g.sun.y, 0.0) + irradiance(n)) * 0.72 / PI * 1.05, foam);
+    color = overcast(color, place);
     return vec4f(aerial(color, i.rel), 1.0);
 }

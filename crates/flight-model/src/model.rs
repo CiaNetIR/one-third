@@ -94,6 +94,7 @@ pub trait FlightModel {
 pub struct RigidBodyModel {
     state: FlightState,
     mass: MassProperties,
+    gravity: f64,
 }
 
 impl RigidBodyModel {
@@ -101,7 +102,21 @@ impl RigidBodyModel {
     pub fn new(mut state: FlightState, mass: MassProperties) -> Result<Self, FlightModelError> {
         state.validate()?;
         state.attitude = attitude::normalize(state.attitude)?;
-        Ok(Self { state, mass })
+        Ok(Self {
+            state,
+            mass,
+            gravity: STANDARD_GRAVITY,
+        })
+    }
+
+    /// Sets the acceleration of free fall in m/s², zero in orbit.
+    pub fn set_gravity(&mut self, gravity: f64) {
+        self.gravity = gravity;
+    }
+
+    /// Changes the velocity without a force, for docking and collisions.
+    pub fn set_velocity(&mut self, velocity: DVec3) {
+        self.state.velocity = velocity;
     }
 
     /// Mass properties currently in use.
@@ -127,7 +142,7 @@ impl FlightModel for RigidBodyModel {
         let Wrench { force, moment } = loads.total();
         let mut next = self.state;
 
-        let gravity = DVec3::Z * STANDARD_GRAVITY;
+        let gravity = DVec3::Z * self.gravity;
         let acceleration = next.attitude * (force / self.mass.mass) + gravity;
         next.velocity += acceleration * dt;
         next.position += next.velocity * dt;

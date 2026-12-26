@@ -4,6 +4,7 @@ use bytemuck::Pod;
 use wgpu::util::DeviceExt;
 
 use crate::assets::Picture;
+use crate::compress::Blocks;
 
 /// Format of all scene-referred colour targets.
 pub(crate) const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -21,7 +22,7 @@ pub(crate) fn open_device(
         force_fallback_adapter: false,
     }))
     .map_err(|error| {
-        format!("No DirectX 12, Vulkan or Metal driver was found. Update the driver. ({error})")
+        format!("درایور DirectX 12 یا Vulkan یا Metal پیدا نشد؛ درایور را به‌روز کنید. ({error})")
     })?;
     let info = adapter.get_info();
     crate::log(&format!("{} on {:?}", info.name, info.backend));
@@ -31,13 +32,15 @@ pub(crate) fn open_device(
     } else {
         wgpu::Limits::default().using_resolution(adapter.limits())
     };
+    // Compressed textures save three quarters of the memory.
+    let features = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("air-dominion"),
-        required_features: wgpu::Features::empty(),
+        required_features: features,
         required_limits: limits,
         ..Default::default()
     }))
-    .map_err(|error| format!("The graphics device could not be opened: {error}"))?;
+    .map_err(|error| format!("کارت گرافیک راه‌اندازی نشد: {error}"))?;
     Ok((adapter, device, queue))
 }
 
@@ -149,8 +152,11 @@ pub(crate) fn texture(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    // Compressed formats count in blocks of four by four texels.
+    let block = layout.format.block_dimensions().0;
     for (level, data) in levels.iter().enumerate() {
-        let (w, h) = ((width >> level).max(1), (height >> level).max(1));
+        let side = |v: u32| (v >> level).max(1).next_multiple_of(block);
+        let (w, h) = (side(width), side(height));
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &texture,
@@ -161,8 +167,8 @@ pub(crate) fn texture(
             data,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(w * layout.texel),
-                rows_per_image: Some(h),
+                bytes_per_row: Some(w / block * layout.texel),
+                rows_per_image: Some(h / block),
             },
             wgpu::Extent3d {
                 width: w,
@@ -184,12 +190,18 @@ pub(crate) fn picture(
     let layout = Layout {
         size: (picture.width, picture.height, 1),
         dimension: wgpu::TextureDimension::D2,
-        format: if picture.srgb {
-            wgpu::TextureFormat::Rgba8UnormSrgb
-        } else {
-            wgpu::TextureFormat::Rgba8Unorm
+        format: match (picture.blocks, picture.srgb) {
+            (Blocks::Plain, true) => wgpu::TextureFormat::Rgba8UnormSrgb,
+            (Blocks::Plain, false) => wgpu::TextureFormat::Rgba8Unorm,
+            (Blocks::Color, true) => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
+            (Blocks::Color, false) => wgpu::TextureFormat::Bc7RgbaUnorm,
+            (Blocks::Normal, _) => wgpu::TextureFormat::Bc5RgUnorm,
         },
-        texel: 4,
+        texel: if picture.blocks == Blocks::Plain {
+            4
+        } else {
+            16
+        },
     };
     texture(device, queue, &layout, &levels)
 }

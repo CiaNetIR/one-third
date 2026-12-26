@@ -11,14 +11,17 @@
 mod app;
 mod assets;
 mod commands;
+mod compress;
 mod effects;
 mod game;
+mod globe;
 mod gpu;
 mod hud;
 #[cfg(not(target_os = "ios"))]
 mod input;
 mod landscape;
 mod menu;
+mod mission;
 mod overlay;
 mod render;
 #[cfg(not(target_os = "ios"))]
@@ -26,6 +29,8 @@ mod shots;
 mod sky;
 #[cfg(not(target_os = "ios"))]
 mod sound;
+mod splash;
+mod text;
 pub mod touch;
 
 use std::io::Write;

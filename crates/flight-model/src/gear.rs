@@ -102,6 +102,14 @@ impl LandingGear {
         }
     }
 
+    /// Tricycle gear with other struts, in the order nose, left, right.
+    pub fn with_struts(struts: [Strut; 3], extended: bool) -> Self {
+        Self {
+            struts,
+            ..Self::new(extended)
+        }
+    }
+
     /// Extension from 0 (up and locked) to 1 (down and locked).
     pub fn extension(&self) -> f64 {
         self.extension

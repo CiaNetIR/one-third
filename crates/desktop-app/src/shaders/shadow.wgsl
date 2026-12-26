@@ -8,7 +8,7 @@ const DISC = array<vec2f, 12>(
 
 fn sun_shadow(rel: vec3f, n: vec3f, pixel: vec2f) -> f32 {
     let world = rel + g.camera.xyz;
-    var lit = cloud_shadow(world) * mix(1.0, land(world.xz).g, smoothstep(150.0, 900.0, length(rel)));
+    var lit = cloud_shadow(world) * select(1.0, mix(1.0, land(world.xz).g, smoothstep(150.0, 900.0, length(rel))), world.y < 3700.0);
     let turn = dither(pixel) * 6.2832;
     let rot = mat2x2f(cos(turn), sin(turn), -sin(turn), cos(turn));
     for (var i = 0; i < 3; i++) {

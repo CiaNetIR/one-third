@@ -5,10 +5,16 @@
 //! fixed step, and the browser reads the public state and [`Event`]s to draw
 //! and play what happened.
 
+pub mod city;
+pub mod iran;
 pub mod terrain;
 
+pub mod space;
+
+mod craft;
 mod jet;
 mod world;
 
+pub use craft::Craft;
 pub use jet::{Jet, JetStatus, Loadout, MAX_SINK_RATE, STRUCTURE, Team};
 pub use world::{Bullet, Event, Flare, HitKind, PlayerInput, RadarWarning, Stage, World, warning};

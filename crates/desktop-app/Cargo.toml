@@ -23,8 +23,10 @@ gltf = { version = "1.4", features = ["KHR_materials_emissive_strength"] }
 half = { version = "2.4", features = ["bytemuck"] }
 pollster = "0.4"
 renderer.workspace = true
+rustybuzz = "0.20"
 simulation.workspace = true
 ui.workspace = true
+unicode-bidi = "0.3.18"
 wgpu = { workspace = true, features = ["dx12", "vulkan", "metal"] }
 
 # The iOS app brings its own window, touch input and audio output.

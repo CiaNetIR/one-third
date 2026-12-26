@@ -20,6 +20,8 @@ pub struct TurbofanSpec {
     pub afterburner_consumption: f64,
     /// Time constant of the spool, in seconds.
     pub spool_time: f64,
+    /// Carries its own oxidiser: thrust needs no air and idles at nothing.
+    pub rocket: bool,
 }
 
 impl TurbofanSpec {
@@ -30,6 +32,7 @@ impl TurbofanSpec {
         dry_consumption: 2.2e-5,
         afterburner_consumption: 5.0e-5,
         spool_time: 0.9,
+        rocket: false,
     };
 
     /// Two engines in the 125 kN class.
@@ -107,7 +110,11 @@ impl Powerplant for Turbofan {
         } else {
             0.0
         };
-        let idle = if running { 0.08 } else { 0.0 };
+        let idle = if running && !self.spec.rocket {
+            0.08
+        } else {
+            0.0
+        };
         let target = (throttle / Self::AFTERBURNER_THROTTLE).clamp(idle, 1.0);
         self.state.spool +=
             (target - self.state.spool) * (1.0 - (-dt / self.spec.spool_time).exp());
@@ -124,15 +131,24 @@ impl Powerplant for Turbofan {
             self.reheat = 0.0;
         }
 
-        let dry = self.spec.dry_thrust * self.state.spool.powf(1.6) * Self::lapse(air, false);
-        let wet = self.spec.afterburner_thrust * Self::lapse(air, true);
+        let lapse = |afterburner| {
+            if self.spec.rocket {
+                1.0
+            } else {
+                Self::lapse(air, afterburner)
+            }
+        };
+        let dry = self.spec.dry_thrust * self.state.spool.powf(1.6) * lapse(false);
+        let wet = self.spec.afterburner_thrust * lapse(true);
         let boost = (wet - dry).max(0.0) * self.reheat;
         self.state.thrust = (dry + boost) * (0.35 + 0.65 * self.health.fraction());
         if !running {
             self.state.thrust *= self.state.spool;
         }
         self.state.fuel_flow = if running {
-            dry * self.spec.dry_consumption + boost * self.spec.afterburner_consumption * 1.6 + 0.12
+            dry * self.spec.dry_consumption
+                + boost * self.spec.afterburner_consumption * 1.6
+                + if self.spec.rocket { 0.0 } else { 0.12 }
         } else {
             0.0
         };

@@ -35,7 +35,7 @@ struct VOut {
         up = up * cos(a) - right * sin(a);
         right = r2;
     }
-    return VOut(g.view_proj * vec4f(rel, 1.0), c, rel, v.color, v.look, v.place.w, right, up);
+    return VOut(g.view_proj * vec4f(bend_rigid(v.place.xyz, rel), 1.0), c, rel, v.color, v.look, v.place.w, right, up);
 }
 
 @fragment fn fs(i: VOut) -> @location(0) vec4f {

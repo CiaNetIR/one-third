@@ -248,6 +248,7 @@ impl Game {
             Stage::Intermission(left) => (1.0, left),
             Stage::GameOver(since) => (2.0, since),
             Stage::Scramble => (3.0, 0.0),
+            Stage::Free => (4.0, 0.0),
         };
         let mix = EngineMix::new(&EngineSound {
             spool: player.engine.state().spool,
@@ -441,6 +442,10 @@ fn encode(event: &Event) -> [f32; 10] {
             sink_rate,
         } => (9.0, position, [sink_rate as f32, 0.0, 0.0], DVec3::ZERO),
         Event::Gear { down } => (10.0, DVec3::ZERO, [flag(down), 0.0, 0.0], DVec3::ZERO),
+        // The browser client has no peaceful mode and ignores these.
+        Event::Docked | Event::Space { .. } | Event::Landmark { .. } => {
+            (12.0, DVec3::ZERO, [0.0; 3], DVec3::ZERO)
+        }
         Event::Serviced => (11.0, DVec3::ZERO, [0.0; 3], DVec3::ZERO),
         Event::Wave { number } => (8.0, DVec3::ZERO, [number as f32, 0.0, 0.0], DVec3::ZERO),
     };

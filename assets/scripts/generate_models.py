@@ -30,6 +30,7 @@ from mathutils.bvhtree import BVHTree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sculpt as sculpt_kit  # noqa: E402
 import trees as tree_kit  # noqa: E402
+import world_models  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # Models of the desktop client. The web client keeps its own lighter ones.
@@ -2142,6 +2143,7 @@ def reduced(b, ob, level, ratio, small):
         bpy.context.view_layer.update()
         lean = bpy.data.meshes.new_from_object(out.evaluated_get(bpy.context.evaluated_depsgraph_get()))
         out.modifiers.clear()
+        lean.validate(clean_customdata=False)
         out.data = lean
     out.name = out.data.name = f"{ob.name}__lod{level}"
     return out
@@ -2191,7 +2193,7 @@ def export(b, uv, lods):
                 tile_uvs(ob, 0.22 if "cloth" in ob.name else 12.0)
             petal_uvs(ob)
         if b.name != "airbase":
-            occlusion(b, reach={"cockpit": 0.35, "hangar": 9, "tower": 6, "tank": 5}.get(b.name, 2.5))
+            occlusion(b, reach={"cockpit": 0.35, "hangar": 9, "tower": 6, "tank": 5, "space_station": 6, "milad_tower": 14, "azadi_tower": 12}.get(b.name, 2.5))
     for ob in b.parts:
         frame = b.groups.get(ob.name.split("__")[0])
         if frame:
@@ -2227,6 +2229,7 @@ MODELS = {
     "tank": (build_tank, False, ((0.25, 0.5), (0.05, 2.0))),
     "truck": (build_truck, False, ((0.25, 0.3), (0.05, 0.8))),
     **{f"tree_{kind}": (tree(kind), False, ()) for kind in tree_kit.SPECIES},
+    **world_models.models(sys.modules[__name__]),
 }
 
 

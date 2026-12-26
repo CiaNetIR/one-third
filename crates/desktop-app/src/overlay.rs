@@ -3,6 +3,8 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, vec2};
 
+use crate::text::{self, Line};
+
 /// Colour with opacity, gamma encoded.
 pub(crate) type Color = [f32; 4];
 
@@ -18,7 +20,8 @@ pub(crate) const BLUE: Color = [0.45, 0.78, 1.0, 1.0];
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct Ink {
     position: [f32; 2],
-    /// Distance from the centre line and half the line width.
+    /// Distance from the centre line and half the line width. For letters: the
+    /// place in the atlas, plus the strength in x, and minus one in y.
     edge: [f32; 2],
     color: Color,
 }
@@ -154,96 +157,70 @@ impl Canvas {
         self.arc(centre, radius, (0.0, std::f32::consts::TAU), width, color);
     }
 
+    /// Fills a rectangle whose colour changes from top to bottom.
+    pub(crate) fn gradient(&mut self, low: Vec2, high: Vec2, top: Color, bottom: Color) {
+        let vertex = |x: f32, y: f32, color| Ink {
+            position: [x, y],
+            edge: [0.0, 9.0],
+            color,
+        };
+        let (a, b) = (vertex(low.x, low.y, top), vertex(high.x, low.y, top));
+        let (c, d) = (
+            vertex(high.x, high.y, bottom),
+            vertex(low.x, high.y, bottom),
+        );
+        self.vertices.extend([a, b, c, a, c, d]);
+    }
+
     /// Writes one line of text; `at` is the top of the capitals.
     pub(crate) fn text(&mut self, at: Vec2, height: f32, align: Align, color: Color, text: &str) {
-        let unit = height / 6.0;
-        let advance = unit * 5.9;
-        let length = (text.chars().count() as f32 * advance - unit * 1.9).max(0.0);
-        let mut x = at.x
-            - match align {
+        let line = text::line(text);
+        let font = text::font();
+        let em = height / font.capital;
+        let left = at.x
+            - em * match align {
                 Align::Left => 0.0,
-                Align::Centre => length * 0.5,
-                Align::Right => length,
+                Align::Centre => line.width * 0.5,
+                Align::Right => line.width,
             };
-        let width = (height * self.weight).max(1.1);
-        for c in text.chars() {
-            for stroke in glyph(c.to_ascii_uppercase()).split(' ') {
-                let points: Vec<Vec2> = stroke
-                    .as_bytes()
-                    .chunks_exact(2)
-                    .map(|p| {
-                        vec2(
-                            x + f32::from(p[0] - b'0') * unit,
-                            at.y + f32::from(p[1] - b'0') * unit,
-                        )
-                    })
-                    .collect();
-                self.path(&points, width, color);
-            }
-            x += advance;
+        let origin = vec2(left, at.y + height);
+        // The first number tells the shader how strong the letters are.
+        let strength = if self.weight > 0.14 { 2.0 } else { 0.0 };
+        if self.shadow > 0.0 {
+            let dark = [0.0, 0.02, 0.03, (self.shadow * 1.5).min(1.0) * color[3]];
+            self.glyphs(&line, origin, em, 4.0, dark);
+        }
+        self.glyphs(&line, origin, em, strength, color);
+    }
+
+    fn glyphs(&mut self, line: &Line, origin: Vec2, em: f32, strength: f32, color: Color) {
+        let font = text::font();
+        for (id, at) in &line.glyphs {
+            let Some(glyph) = font.glyph(*id) else {
+                continue;
+            };
+            let at = origin + *at * em;
+            let (low, high) = (at + glyph.low * em, at + glyph.high * em);
+            let vertex = |x: f32, y: f32, u: f32, v: f32| Ink {
+                position: [x, y],
+                edge: [u + strength, -1.0 - v],
+                color,
+            };
+            let (a, b) = (glyph.uv_low, glyph.uv_high);
+            let quad = [
+                vertex(low.x, low.y, a.x, a.y),
+                vertex(high.x, low.y, b.x, a.y),
+                vertex(high.x, high.y, b.x, b.y),
+                vertex(low.x, high.y, a.x, b.y),
+            ];
+            self.vertices
+                .extend([0, 1, 2, 0, 2, 3].map(|i: usize| quad[i]));
         }
     }
-}
 
-/// Strokes of a character on a grid 4 wide and 6 high, as pairs of digits.
-fn glyph(c: char) -> &'static str {
-    match c {
-        'A' => "0602204246 0444",
-        'B' => "00063645443303 334241303000",
-        'C' => "4130100105163645",
-        'D' => "00062644422000",
-        'E' => "40000646 0333",
-        'F' => "400006 0333",
-        'G' => "41301001051636454323",
-        'H' => "0006 4046 0343",
-        'I' => "1030 2026 1636",
-        'J' => "4045361605",
-        'K' => "0006 4004 1346",
-        'L' => "000646",
-        'M' => "0600234046",
-        'N' => "06004640",
-        'O' | '0' => "100105163645413010",
-        'P' => "06003041423303",
-        'Q' => "100105163645413010 2446",
-        'R' => "06003041423303 2346",
-        'S' => "413010010213334445361605",
-        'T' => "0040 2026",
-        'U' => "000516364540",
-        'V' => "002640",
-        'W' => "0016233640",
-        'X' => "0046 4006",
-        'Y' => "002340 2326",
-        'Z' => "00400646",
-        '1' => "112026 1636",
-        '2' => "01103041420646",
-        '3' => "01103041423313 334445361605",
-        '4' => "36300444",
-        '5' => "400002324345361605",
-        '6' => "4130100105163645443303",
-        '7' => "004016",
-        '8' => "100102133342413010 1304051636454433",
-        '9' => "4313020110304145361605",
-        '-' => "1333",
-        '+' => "0343 2125",
-        '=' => "0242 0444",
-        '.' => "2526",
-        ',' => "2516",
-        ':' => "2122 2425",
-        '/' => "0640",
-        '%' => "0640 0010110100 3545463635",
-        '(' => "30121436",
-        ')' => "10323416",
-        '[' => "30101636",
-        ']' => "10303616",
-        '\'' => "2021",
-        '>' => "014305",
-        '<' => "410345",
-        '!' => "2024 2526",
-        '&' => "46112031220405162644",
-        '?' => "01103041422324 2526",
-        '|' => "2026",
-        '_' => "0646",
-        _ => "",
+    /// Width of a line of text in pixels.
+    pub(crate) fn text_width(height: f32, text: &str) -> f32 {
+        text::line(text).width * height / text::font().capital
     }
 }
 
@@ -252,21 +229,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn glyphs_stay_on_the_grid() {
-        for c in (' '..='~').chain(['0']) {
-            for byte in glyph(c).bytes().filter(|b| *b != b' ') {
-                assert!((b'0'..=b'6').contains(&byte), "{c}");
-            }
-        }
-    }
-
-    #[test]
     fn centred_text_is_centred() {
         let mut canvas = Canvas::new();
         canvas.text(vec2(100.0, 10.0), 12.0, Align::Centre, WHITE, "HHH");
         let xs = canvas.vertices().iter().map(|v| v.position[0]);
         let (low, high) = xs.fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(x), h.max(x)));
-        assert!(((low + high) / 2.0 - 100.0).abs() < 0.6, "{low} {high}");
+        assert!(((low + high) / 2.0 - 100.0).abs() < 0.8, "{low} {high}");
     }
 
     #[test]

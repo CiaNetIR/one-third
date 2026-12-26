@@ -1,4 +1,7 @@
 //! International Standard Atmosphere, valid from sea level to 20 km.
+//!
+//! Above that the pressure keeps falling exponentially, which is close enough
+//! to carry a spacecraft out of the air: at 100 km nothing is left to feel.
 
 use crate::STANDARD_GRAVITY;
 
@@ -6,7 +9,7 @@ const SEA_LEVEL_TEMPERATURE: f64 = 288.15;
 const SEA_LEVEL_PRESSURE: f64 = 101_325.0;
 const LAPSE_RATE: f64 = 0.006_5;
 const TROPOPAUSE: f64 = 11_000.0;
-const CEILING: f64 = 20_000.0;
+const CEILING: f64 = 200_000.0;
 const GAS_CONSTANT: f64 = 287.052_87;
 const HEAT_CAPACITY_RATIO: f64 = 1.4;
 
@@ -23,7 +26,7 @@ pub struct AirSample {
     pub speed_of_sound: f64,
 }
 
-/// Samples the standard atmosphere. Altitude is clamped to `0..=20_000` metres.
+/// Samples the standard atmosphere. Altitude is clamped to `0..=200_000` metres.
 pub fn sample(altitude: f64) -> AirSample {
     let altitude = altitude.clamp(0.0, CEILING);
     let tropospheric = altitude.min(TROPOPAUSE);

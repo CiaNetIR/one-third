@@ -1,10 +1,15 @@
 //! Loads the generated glTF models with their levels of detail.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
+use crate::compress::{self, Blocks};
 use crate::render::Detail;
 
 /// Vertex of a model mesh.
@@ -17,12 +22,13 @@ pub(crate) struct Vertex {
     pub(crate) color: [u8; 4],
 }
 
-/// RGBA image with its mip levels.
+/// Image with its mip levels.
 pub(crate) struct Picture {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) levels: Vec<Vec<u8>>,
     pub(crate) srgb: bool,
+    pub(crate) blocks: Blocks,
 }
 
 /// Shading model of a material.
@@ -73,27 +79,147 @@ pub(crate) struct Model {
     pub(crate) levels: usize,
 }
 
-/// Finds the asset folder next to the executable or in the source tree.
-pub(crate) fn folder() -> Result<PathBuf, String> {
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|path| Some(path.parent()?.join("assets")));
-    let candidates = [
-        std::env::var_os("AIR_DOMINION_ASSETS").map(PathBuf::from),
-        beside,
-        Some(PathBuf::from("assets")),
-        Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")),
-    ];
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|path| path.join("models/player_jet.gltf").is_file())
-        .ok_or_else(|| {
-            "The folder 'assets' was not found. Keep it next to the executable.".to_owned()
-        })
+/// How much of the game is loaded.
+#[derive(Debug, Default)]
+pub(crate) struct Progress(AtomicU32);
+
+impl Progress {
+    /// Steps of a complete start: the models, four maps, pipelines and uploads.
+    const STEPS: u32 = 18 + 6;
+
+    /// Counts one finished step.
+    pub(crate) fn step(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Finished share, from 0 to 1.
+    pub(crate) fn share(&self) -> f32 {
+        let done = self.0.load(Ordering::Relaxed).min(Self::STEPS);
+        done as f32 / Self::STEPS as f32
+    }
 }
 
-fn mip_chain(width: u32, height: u32, base: Vec<u8>, srgb: bool, limit: u32) -> Picture {
+/// Last bytes of a program that carries its assets.
+const MARK: &[u8; 8] = b"ADPACK01";
+
+/// Where the assets come from: files beside the program, or the program itself.
+///
+/// A packed program ends with all files, a list of their names, offsets and
+/// lengths, the length of that list, and [`MARK`].
+#[derive(Debug)]
+pub(crate) enum Store {
+    Folder(PathBuf),
+    Pack {
+        file: PathBuf,
+        index: HashMap<String, (u64, u64)>,
+    },
+}
+
+impl Store {
+    /// Finds the assets inside the executable, next to it, or in the source tree.
+    pub(crate) fn open() -> Result<Self, String> {
+        let program = std::env::current_exe().ok();
+        let chosen = std::env::var_os("AIR_DOMINION_ASSETS").map(PathBuf::from);
+        if chosen.is_none() {
+            if let Some(pack) = program.as_deref().and_then(Self::pack) {
+                return Ok(pack);
+            }
+        }
+        let beside = program.and_then(|path| Some(path.parent()?.join("assets")));
+        let candidates = [
+            chosen,
+            beside,
+            Some(PathBuf::from("assets")),
+            Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")),
+        ];
+        candidates
+            .into_iter()
+            .flatten()
+            .find(|path| path.join("models/player_jet.gltf").is_file())
+            .map(Self::Folder)
+            .ok_or_else(|| "فایل‌های بازی پیدا نشد؛ پوشهٔ assets را کنار برنامه بگذارید.".to_owned())
+    }
+
+    /// Opens the assets at the end of a file, if there are any.
+    fn pack(path: &Path) -> Option<Self> {
+        let mut file = std::fs::File::open(path).ok()?;
+        let end = file.seek(SeekFrom::End(-16)).ok()?;
+        let mut tail = [0; 16];
+        file.read_exact(&mut tail).ok()?;
+        let (length, mark) = tail.split_at(8);
+        if mark != MARK {
+            return None;
+        }
+        let length = u64::from_le_bytes(length.try_into().ok()?);
+        file.seek(SeekFrom::Start(end.checked_sub(length)?)).ok()?;
+        let mut list = String::new();
+        file.take(length).read_to_string(&mut list).ok()?;
+        let index = list
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split('\t');
+                let name = words.next()?.to_owned();
+                let mut number = || words.next()?.parse().ok();
+                Some((name, (number()?, number()?)))
+            })
+            .collect();
+        Some(Self::Pack {
+            file: path.to_owned(),
+            index,
+        })
+    }
+
+    /// Reads one file, for example `models/tank.gltf`.
+    pub(crate) fn read(&self, name: &str) -> Result<Cow<'static, [u8]>, String> {
+        let failed = |error: std::io::Error| format!("{name}: {error}");
+        match self {
+            Self::Folder(folder) => std::fs::read(folder.join(name)).map(Cow::Owned),
+            Self::Pack { file, index } => {
+                let (start, length) = *index.get(name).ok_or(format!("{name}: missing"))?;
+                std::fs::File::open(file).and_then(|mut file| {
+                    file.seek(SeekFrom::Start(start))?;
+                    let mut bytes = Vec::with_capacity(length as usize);
+                    file.take(length).read_to_end(&mut bytes)?;
+                    Ok(Cow::Owned(bytes))
+                })
+            }
+        }
+        .map_err(failed)
+    }
+}
+
+/// Writes a copy of a program that carries the named files of a store.
+pub(crate) fn write_pack(
+    program: &Path,
+    store: &Store,
+    names: &[String],
+    target: &Path,
+) -> std::io::Result<()> {
+    let mut out = std::io::BufWriter::new(std::fs::File::create(target)?);
+    let mut at = std::io::copy(&mut std::fs::File::open(program)?, &mut out)?;
+    let mut list = String::new();
+    for name in names {
+        let bytes = store.read(name).map_err(std::io::Error::other)?;
+        out.write_all(&bytes)?;
+        list += &format!("{name}\t{at}\t{}\n", bytes.len());
+        at += bytes.len() as u64;
+    }
+    out.write_all(list.as_bytes())?;
+    out.write_all(&(list.len() as u64).to_le_bytes())?;
+    out.write_all(MARK)?;
+    out.flush()?;
+    // The copy must be as executable as the original.
+    let rights = std::fs::metadata(program)?.permissions();
+    std::fs::set_permissions(target, rights)
+}
+
+fn mip_chain(
+    (width, height): (u32, u32),
+    base: Vec<u8>,
+    srgb: bool,
+    limit: u32,
+    blocks: Blocks,
+) -> Picture {
     // Averaging happens in linear light for colour maps.
     let to_linear: Vec<f32> = (0..256)
         .map(|v| {
@@ -135,11 +261,21 @@ fn mip_chain(width: u32, height: u32, base: Vec<u8>, srgb: bool, limit: u32) -> 
         levels.remove(0);
         (width, height) = ((width / 2).max(1), (height / 2).max(1));
     }
+    // Small pictures are not worth the loss.
+    let whole = width % 4 == 0 && height % 4 == 0 && width.min(height) >= 64;
+    let blocks = if whole { blocks } else { Blocks::Plain };
+    if blocks != Blocks::Plain {
+        for (level, pixels) in levels.iter_mut().enumerate() {
+            let size = ((width >> level).max(1), (height >> level).max(1));
+            *pixels = compress::pack(size.0, size.1, pixels, blocks);
+        }
+    }
     Picture {
         width,
         height,
         levels,
         srgb,
+        blocks,
     }
 }
 
@@ -161,14 +297,15 @@ fn to_rgba(image: gltf::image::Data) -> (u32, u32, Vec<u8>) {
 }
 
 /// Reads one model and reduces its textures to the wanted detail.
-pub(crate) fn load(folder: &Path, name: &str, detail: Detail) -> Result<Model, String> {
-    let path = folder.join("models").join(format!("{name}.gltf"));
-    let failed = |error: gltf::Error| format!("{}: {error}", path.display());
+pub(crate) fn load(store: &Store, name: &str, detail: Detail) -> Result<Model, String> {
+    let file = store.read(&format!("models/{name}.gltf"))?;
+    let failed = |error: gltf::Error| format!("{name}: {error}");
     let gltf::Gltf {
         document: doc,
         blob,
-    } = gltf::Gltf::open(&path).map_err(failed)?;
-    let buffers = gltf::import_buffers(&doc, path.parent(), blob).map_err(failed)?;
+    } = gltf::Gltf::from_slice(&file).map_err(failed)?;
+    let buffers = gltf::import_buffers(&doc, None, blob).map_err(failed)?;
+    drop(file);
 
     let materials: Vec<Material> = doc
         .materials()
@@ -218,6 +355,7 @@ pub(crate) fn load(folder: &Path, name: &str, detail: Detail) -> Result<Model, S
         .flat_map(|m| [m.albedo, m.glow])
         .flatten()
         .collect();
+    let normals: Vec<usize> = materials.iter().filter_map(|m| m.normal).collect();
     // Full-size images live only as long as their own thread.
     let (images, buffers): (Vec<_>, &[_]) = (doc.images().collect(), &buffers);
     let mut pictures = Vec::new();
@@ -228,11 +366,16 @@ pub(crate) fn load(folder: &Path, name: &str, detail: Detail) -> Result<Model, S
                 .map(|image| {
                     let srgb = colour.contains(&image.index());
                     let source = image.source();
-                    let base = path.parent();
+                    let blocks = match (detail.compress, normals.contains(&image.index())) {
+                        (false, _) => Blocks::Plain,
+                        (true, true) => Blocks::Normal,
+                        (true, false) => Blocks::Color,
+                    };
                     scope.spawn(move || {
-                        let data = gltf::image::Data::from_source(source, base, buffers)?;
+                        let data = gltf::image::Data::from_source(source, None, buffers)?;
                         let (width, height, pixels) = to_rgba(data);
-                        Ok(mip_chain(width, height, pixels, srgb, detail.textures))
+                        let size = (width, height);
+                        Ok(mip_chain(size, pixels, srgb, detail.textures, blocks))
                     })
                 })
                 .collect();
@@ -333,4 +476,43 @@ fn visit(
         visit(&child, pose, buffers, model)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_can_carry_its_assets() {
+        let folder = std::env::temp_dir().join(format!("air-dominion-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("models")).expect("the folder is writable");
+        let (program, target) = (folder.join("program"), folder.join("packed"));
+        std::fs::write(&program, b"\x7fELF code").expect("written");
+        std::fs::write(folder.join("models/a.gltf"), b"first").expect("written");
+        std::fs::write(folder.join("models/b.gltf"), b"second one").expect("written");
+        assert!(Store::pack(&program).is_none());
+        let names = ["models/a.gltf", "models/b.gltf"].map(str::to_owned);
+        let loose = Store::Folder(folder.clone());
+        write_pack(&program, &loose, &names, &target).expect("packed");
+        let pack = Store::pack(&target).expect("the pack is found");
+        assert_eq!(&*pack.read("models/a.gltf").expect("inside"), b"first");
+        assert_eq!(&*pack.read("models/b.gltf").expect("inside"), b"second one");
+        assert!(pack.read("models/c.gltf").is_err());
+        assert!(
+            std::fs::read(&target)
+                .expect("readable")
+                .starts_with(b"\x7fELF code")
+        );
+        std::fs::remove_dir_all(&folder).expect("removed");
+    }
+
+    #[test]
+    fn progress_ends_at_one() {
+        let progress = Progress::default();
+        assert_eq!(progress.share(), 0.0);
+        for _ in 0..100 {
+            progress.step();
+        }
+        assert_eq!(progress.share(), 1.0);
+    }
 }

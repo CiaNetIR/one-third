@@ -1,7 +1,9 @@
 //! Command line of the Windows and Linux program.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use crate::assets::{Store, write_pack};
+use crate::render::MODEL_NAMES;
 use crate::{app, log, shots};
 
 const HELP: &str = "AIR DOMINION
@@ -12,10 +14,13 @@ Usage: air-dominion [options]
   --scale <0.5..1>       resolution of the 3D scene relative to the window
   --seed <number>        seed of the mission
   --screenshot <file>    render one picture without a window and exit
-  --scene <name>         scene for --screenshot: runway, takeoff, afterburner,
-                         combat, vapour, cockpit, airbase, forest, coast, menu,
-                         touch, touch-cockpit, touch-menu
+  --scene <name>         scene for --screenshot: loading, menu, tehran, alborz,
+                         airliner, airport, space, station, reentry, gulf,
+                         runway, takeoff, afterburner, combat, vapour, cockpit,
+                         airbase, forest, coast, touch, touch-cockpit,
+                         touch-menu, touch-loading
   --size <WxH>           size of the picture, 1920x1080 by default
+  --pack <file>          write a copy of the program that carries its assets
   --version, --help
 
 Set WGPU_BACKEND to dx12 or vulkan to choose the graphics API, and
@@ -30,6 +35,7 @@ pub(crate) struct Options {
     pub(crate) screenshot: Option<PathBuf>,
     pub(crate) scene: String,
     pub(crate) size: (u32, u32),
+    pub(crate) pack: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -41,6 +47,7 @@ impl Default for Options {
             screenshot: None,
             scene: "afterburner".to_owned(),
             size: (1_920, 1_080),
+            pack: None,
         }
     }
 }
@@ -62,6 +69,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
                 options.seed = text.parse().map_err(|_| bad(&text))?;
             }
             "--screenshot" => options.screenshot = Some(value()?.into()),
+            "--pack" => options.pack = Some(value()?.into()),
             "--scene" => options.scene = value()?,
             "--size" => {
                 let text = value()?;
@@ -77,6 +85,21 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     Ok(options)
 }
 
+/// Writes this program and its assets into one file.
+fn pack(target: &Path) -> Result<(), String> {
+    let program = std::env::current_exe().map_err(|error| error.to_string())?;
+    let store = Store::open()?;
+    if matches!(store, Store::Pack { .. }) {
+        return Err("this program already carries its assets".to_owned());
+    }
+    let names: Vec<String> = MODEL_NAMES
+        .iter()
+        .map(|name| format!("models/{name}.gltf"))
+        .collect();
+    write_pack(&program, &store, &names, target)
+        .map_err(|error| format!("{}: {error}", target.display()))
+}
+
 /// Runs the program with the arguments of the process.
 pub fn run() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -90,7 +113,9 @@ pub fn run() -> std::process::ExitCode {
     }
     std::panic::set_hook(Box::new(|info| log(&format!("internal error: {info}"))));
     let result = parse(args.into_iter()).and_then(|options| {
-        if options.screenshot.is_some() {
+        if let Some(target) = &options.pack {
+            pack(target)
+        } else if options.screenshot.is_some() {
             shots::run(&options)
         } else {
             log(&format!("air-dominion {}", env!("CARGO_PKG_VERSION")));

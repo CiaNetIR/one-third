@@ -44,3 +44,7 @@ workspace = true
 [[test]]
 name = "runway_tests"
 path = "runway_tests.rs"
+
+[[test]]
+name = "open_world_tests"
+path = "open_world_tests.rs"

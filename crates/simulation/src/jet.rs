@@ -6,11 +6,12 @@ use combat::{
 use flight_model::{
     Actuators, AeroContext, AerodynamicsModel, AirData, Airframe, ControlInputs, EntityId,
     FighterAerodynamics, FlightControlSystem, FlightModel, FlightState, ForceAccumulator,
-    LandingGear, RigidBodyModel, STANDARD_GRAVITY,
+    LandingGear, RigidBodyModel, STANDARD_GRAVITY, attitude,
 };
 use glam::DVec3;
 
-use crate::terrain;
+use crate::iran::Airport;
+use crate::{Craft, space, terrain};
 
 /// Structural hit points of an undamaged aircraft.
 pub const STRUCTURE: f64 = 100.0;
@@ -85,6 +86,8 @@ pub struct Jet {
     pub missile_cooldown: f64,
     /// Time until the next countermeasure may be released.
     pub flare_cooldown: f64,
+    /// Aircraft type.
+    pub craft: Craft,
     pub(crate) damage: ZoneDamageModel,
     body: RigidBodyModel,
     airframe: Airframe,
@@ -118,6 +121,15 @@ impl Loadout {
         flares: 40,
     };
 
+    /// Loadout of a civil aircraft.
+    pub const NONE: Self = Self {
+        rounds: 0,
+        round_damage: 0.0,
+        infrared: 0,
+        radar: 0,
+        flares: 0,
+    };
+
     /// Loadout of a bandit.
     pub const BANDIT: Self = Self {
         rounds: 500,
@@ -129,14 +141,26 @@ impl Loadout {
 }
 
 impl Jet {
-    /// Creates a flying aircraft.
+    /// Creates a flying fighter.
     pub fn new(id: EntityId, team: Team, state: FlightState, skill: f64, seed: u32) -> Self {
+        Self::of_type(Craft::Fighter, id, team, state, skill, seed)
+    }
+
+    /// Creates a flying aircraft of a type; bandits always fly fighters.
+    pub fn of_type(
+        craft: Craft,
+        id: EntityId,
+        team: Team,
+        state: FlightState,
+        skill: f64,
+        seed: u32,
+    ) -> Self {
         let (airframe, engine, capacity, loadout) = match team {
             Team::Blue => (
-                Airframe::MULTIROLE,
-                TurbofanSpec::MULTIROLE,
-                8_200.0,
-                Loadout::PLAYER,
+                craft.airframe(),
+                craft.engine(),
+                craft.fuel_capacity(),
+                craft.loadout(),
             ),
             Team::Red => (
                 Airframe::INTERCEPTOR,
@@ -166,12 +190,13 @@ impl Jet {
             lock: LockComputer::default(),
             target: None,
             flares: loadout.flares,
-            gear: LandingGear::new(false),
+            gear: gear(craft, false),
             surfaces: Actuators::default(),
             pilot: FighterPilot::new(skill, seed ^ 0x55),
             structure: STRUCTURE,
             missile_cooldown: 0.0,
             flare_cooldown: 0.0,
+            craft,
             damage: damage_model(STRUCTURE),
             body: RigidBodyModel::new(state, mass).expect("spawn states are finite"),
             airframe,
@@ -181,25 +206,26 @@ impl Jet {
         }
     }
 
-    /// Creates an aircraft parked on the runway with its engines at idle.
-    pub(crate) fn parked(id: EntityId, team: Team, seed: u32) -> Self {
-        let position = DVec3::new(
-            terrain::airbase::NORTH - terrain::airbase::THRESHOLD,
-            terrain::airbase::EAST,
-            0.0,
-        );
-        let mut jet = Self::new(id, team, FlightState::default(), 0.9, seed);
-        jet.gear = LandingGear::new(true);
-        let weight = jet.mass() * STANDARD_GRAVITY;
-        let height = terrain::surface(position.x, position.y) + jet.gear.parked_height(weight);
+    /// Creates an aircraft parked at the start of a runway, engines at idle.
+    pub(crate) fn parked(craft: Craft, id: EntityId, airport: &Airport, seed: u32) -> Self {
+        let (north, east) = airport.world(-terrain::airbase::THRESHOLD, 0.0);
         let state = FlightState {
-            position: position - DVec3::Z * height,
+            position: DVec3::new(north, east, 0.0),
+            attitude: attitude::from_heading_pitch_roll(airport.heading.to_radians(), 0.0, 0.0),
             ..FlightState::default()
+        };
+        let mut jet = Self::of_type(craft, id, Team::Blue, state, 0.9, seed);
+        jet.gear = gear(craft, true);
+        let weight = jet.mass() * STANDARD_GRAVITY;
+        let height = terrain::surface(north, east) + jet.gear.parked_height(weight);
+        let state = FlightState {
+            position: DVec3::new(north, east, -height),
+            ..state
         };
         jet.body =
             RigidBodyModel::new(state, *jet.body.mass_properties()).expect("the state is finite");
         jet.previous = state;
-        jet.engine = Turbofan::running(TurbofanSpec::MULTIROLE, 0.08);
+        jet.engine = Turbofan::running(craft.engine(), 0.08);
         jet.controls.gear = 1.0;
         jet
     }
@@ -213,7 +239,7 @@ impl Jet {
         let state = FlightState {
             position: DVec3::new(touchdown.x - 40.0 * speed / sink, touchdown.y, -height),
             velocity: DVec3::new(speed, 0.0, sink),
-            attitude: flight_model::attitude::from_heading_pitch_roll(0.0, 0.12, 0.0),
+            attitude: attitude::from_heading_pitch_roll(0.0, 0.12, 0.0),
             ..FlightState::default()
         };
         let mut jet = Self::new(id, team, state, 0.9, 1);
@@ -248,25 +274,21 @@ impl Jet {
             p.z >= -terrain::surface(p.x, p.y)
         };
         if !self.gear.is_down() {
-            return self.height() <= 1.5;
+            return self.height() <= self.craft.belly();
         }
-        let half_span = self.airframe.span / 2.0;
         self.gear.loads().sink_rate > MAX_SINK_RATE
-            || (self.on_ground() && !terrain::airbase::contains(state.position.x, state.position.y))
-            || [
-                DVec3::new(0.0, 0.0, 1.0),
-                DVec3::new(9.0, 0.0, 0.2),
-                DVec3::new(-8.8, 0.0, 0.7),
-                DVec3::new(-3.0, half_span, 0.1),
-                DVec3::new(-3.0, -half_span, 0.1),
-            ]
-            .into_iter()
-            .any(touches)
+            || (self.on_ground() && !terrain::on_airfield(state.position.x, state.position.y))
+            || self.craft.hull().into_iter().any(touches)
     }
 
     /// Current rigid-body state.
     pub fn state(&self) -> &FlightState {
         self.body.state()
+    }
+
+    /// Changes the velocity at once, for docking and light contact.
+    pub(crate) fn set_velocity(&mut self, velocity: DVec3) {
+        self.body.set_velocity(velocity);
     }
 
     /// Whether the aircraft can fight.
@@ -347,10 +369,11 @@ impl Jet {
         self.actuators = 1.0;
         let capacity = self.fuel.capacity();
         self.fuel = FuelTank::full(capacity).expect("capacity was validated");
-        self.gun.reload(600, Loadout::PLAYER.rounds);
-        self.infrared = Loadout::PLAYER.infrared;
-        self.radar = Loadout::PLAYER.radar;
-        self.flares = Loadout::PLAYER.flares;
+        let loadout = self.craft.loadout();
+        self.gun.reload(600, loadout.rounds);
+        self.infrared = loadout.infrared;
+        self.radar = loadout.radar;
+        self.flares = loadout.flares;
     }
 
     /// Advances systems and flight physics by `dt` seconds.
@@ -374,7 +397,19 @@ impl Jet {
         let mass = self.mass();
 
         let mut loads = ForceAccumulator::new();
-        loads.add_force(DVec3::X * self.engine.state().thrust);
+        if self.craft.has_thrusters() && !falling {
+            let gravity = space::gravity(state.altitude());
+            self.body.set_gravity(gravity * STANDARD_GRAVITY);
+            let engine = self.engine.state().thrust * space::throttling(&self.air);
+            loads.add_force(DVec3::X * engine);
+            if !self.on_ground() {
+                let inertia = self.body.mass_properties().inertia();
+                let wrench = space::thrusters(&controls, &state, &self.air, mass, inertia);
+                loads.add_wrench(wrench);
+            }
+        } else {
+            loads.add_force(DVec3::X * self.engine.state().thrust);
+        }
         let surfaces = if falling {
             // Shot-away surfaces: an uncontrolled, rolling descent.
             ControlInputs {
@@ -419,6 +454,13 @@ impl Jet {
             self.status = JetStatus::Destroyed;
         }
     }
+}
+
+fn gear(craft: Craft, extended: bool) -> LandingGear {
+    craft.struts().map_or_else(
+        || LandingGear::new(extended),
+        |struts| LandingGear::with_struts(struts, extended),
+    )
 }
 
 fn damage_model(structure: f64) -> ZoneDamageModel {
