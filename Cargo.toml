@@ -9,6 +9,7 @@ members = [
     "crates/audio",
     "crates/ui",
     "crates/web-bindings",
+    "crates/desktop-app",
     "tests",
 ]
 

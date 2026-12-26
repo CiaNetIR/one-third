@@ -1,0 +1,38 @@
+[package]
+name = "desktop-app"
+description = "Native Windows and Linux build of AIR DOMINION on wgpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "air-dominion"
+path = "src/main.rs"
+
+[dependencies]
+aircraft-systems.workspace = true
+audio.workspace = true
+bytemuck.workspace = true
+combat.workspace = true
+cpal = "0.16"
+flight-model.workspace = true
+gilrs = "0.11"
+glam.workspace = true
+gltf = { version = "1.4", features = ["KHR_materials_emissive_strength"] }
+half = { version = "2.4", features = ["bytemuck"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+pollster = "0.4"
+renderer.workspace = true
+simulation.workspace = true
+ui.workspace = true
+wgpu = { workspace = true, features = ["dx12", "vulkan", "metal"] }
+winit = { workspace = true, features = ["wayland", "wayland-dlopen"] }
+
+[dev-dependencies]
+naga.workspace = true
+
+[lints]
+workspace = true
