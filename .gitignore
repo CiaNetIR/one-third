@@ -5,6 +5,10 @@
 # wasm-pack output
 /web/pkg/
 
+# Models of the desktop client, built by assets/scripts/generate_models.py
+/assets/models/
+__pycache__/
+
 # Bundled client
 /web/build/
 
