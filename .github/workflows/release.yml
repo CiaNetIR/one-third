@@ -36,7 +36,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libegl1 libgl1 libice6 libsm6 libx11-6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
-          curl -fsSL --retry 5 -o blender.tar.xz "https://download.blender.org/release/Blender4.3/$BLENDER.tar.xz"
+          # download.blender.org answers 403 to GitHub's runners, so use its mirrors.
+          # The checksum below decides whether the file is the official one.
+          for mirror in mirrors.ocf.berkeley.edu/blender mirror.clarkson.edu/blender ftp.nluug.nl/pub/graphics/blender; do
+            curl -fsSL --retry 2 --max-time 600 -o blender.tar.xz "https://$mirror/release/Blender4.3/$BLENDER.tar.xz" && break
+          done
           echo "$BLENDER_SHA256  blender.tar.xz" | sha256sum --check
           tar -xf blender.tar.xz -C "$RUNNER_TEMP"
       - name: Generate the models
