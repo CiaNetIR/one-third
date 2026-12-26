@@ -134,6 +134,8 @@ fn shade(s: Surface, rel: vec3f, sunlight: f32) -> vec3f {
     let r = reflect(-v, n);
     let horizon = clamp(1.0 + 1.4 * dot(r, n), 0.0, 1.0);
     let ambient = diffuse * irradiance(n) * s.ao;
-    let spec = sky(normalize(r + vec3f(0.0, 0.02, 0.0)), s.rough * 6.5) * env_brdf(f0, s.rough, nv) * horizon * mix(s.ao, 1.0, 0.25);
+    var spec = sky(normalize(r + vec3f(0.0, 0.02, 0.0)), s.rough * 6.5) * env_brdf(f0, s.rough, nv) * horizon * mix(s.ao, 1.0, 0.25);
+    // Metallic skins mirror the sky more clearly at grazing angles.
+    spec *= 1.0 + 0.30 * s.metal;
     return color + ambient + spec;
 }

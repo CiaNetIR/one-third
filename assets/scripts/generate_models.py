@@ -842,9 +842,9 @@ class Skin:
         t = np.clip(((u - u0) * dx + (v - v0) * dy) / max(dx * dx + dy * dy, 1e-9), 0, 1)
         dist = np.hypot(u - u0 - t * dx, v - v0 - t * dy)
         m = np.clip((width - dist) * self.k + 0.5, 0, 1)
-        self.albedo[rows, cols] *= (1 - m * (1 - shade))[..., None]
-        self.rough[rows, cols] = np.maximum(self.rough[rows, cols], m * 0.75)
-        self.height[rows, cols] = np.minimum(self.height[rows, cols], -m * depth * min(width / 0.0045, 1.6))
+        self.albedo[rows, cols] *= (1 - m * (1 - shade * 0.62))[..., None]
+        self.rough[rows, cols] = np.maximum(self.rough[rows, cols], m * 0.82)
+        self.height[rows, cols] = np.minimum(self.height[rows, cols], -m * depth * min(width / 0.0045, 1.6) * 1.6)
 
     def path(self, points, width=0.009, closed=False, both=True, side=False, **kw):
         points = list(points) + ([points[0]] if closed else [])
@@ -891,8 +891,8 @@ class Skin:
             i, j = (v * self.k).astype(int), (u * self.k).astype(int)
             keep = (i >= 0) & (j >= 0) & (i < self.size) & (j < self.size)
             i, j = i[keep], j[keep]
-            self.albedo[i, j] *= 0.80
-            self.height[i, j] = np.minimum(self.height[i, j], -0.38)
+            self.albedo[i, j] *= 0.66
+            self.height[i, j] = np.minimum(self.height[i, j], -0.55)
 
     def star(self, x, s, r, colour, both=True, side=False):
         pts = [
@@ -957,11 +957,11 @@ class Skin:
         rng = np.random.default_rng(seed)
         n = self.size
         label = self.panels()
-        tone = np.clip(rng.normal(0, 0.030, label.max() + 2), -0.075, 0.075)
+        tone = np.clip(rng.normal(0, 0.048, label.max() + 2), -0.11, 0.11)
         fresh = rng.random(len(tone))
         tone[fresh < 0.05] += 0.075
         tone[fresh > 0.95] -= 0.085
-        gloss = np.clip(rng.normal(0, 0.055, len(tone)), -0.13, 0.13)
+        gloss = np.clip(rng.normal(0, 0.085, len(tone)), -0.19, 0.19)
         sheen = rng.random(len(tone)) * 0.16
         tone[-1] = gloss[-1] = 0
         grow = lambda table: np.kron(table[label], np.ones((4, 4)))
@@ -1011,7 +1011,7 @@ class Skin:
 
     def images(self, name):
         gy, gx = np.gradient(self.height)
-        strength = 0.9
+        strength = 1.7
         nrm = np.dstack([-gx * strength, -gy * strength, np.ones_like(gx)])
         nrm /= np.linalg.norm(nrm, axis=2, keepdims=True)
         orm = np.dstack([np.ones_like(self.rough), self.rough, self.metal])
@@ -1107,7 +1107,7 @@ def common_materials():
     return {
         "dark": material("dark", (0.018, 0.02, 0.022), 0.1, 0.72),
         "metal": material("metal", (0.23, 0.215, 0.2), 0.95, 0.38),
-        "petal": material("petal", (0.17, 0.155, 0.145), 0.9, 0.44),
+        "petal": material("petal", (0.40, 0.385, 0.37), 1.0, 0.30, images=petal_images()),
         "chrome": material("chrome", (0.62, 0.63, 0.64), 1.0, 0.12),
         "strut": material("strut", (0.72, 0.73, 0.73), 0.0, 0.38),
         "tyre": material("tyre", (0.016, 0.016, 0.017), 0.0, 0.86),
@@ -1183,6 +1183,30 @@ BANDIT_STAB = [
     (1.75, -0.12, 16.0, 19.2, 0.04),
     (4.85, -0.16, 18.8, 20.4, 0.032),
 ]
+
+
+def petal_images(size=512):
+    """Titanium nozzle petals: overlapping feather seams, machining marks and
+    blue-violet-straw heat tint bands from the afterburner."""
+    rng = np.random.default_rng(91)
+    v, u = np.meshgrid(np.linspace(0, 1, size), np.linspace(0, 1, size), indexing="ij")
+    feather = np.abs(((u * 24.0) % 1.0) - 0.5) * 2.0
+    seam = np.clip((0.10 - feather) / 0.10, 0, 1) * 0.0 + np.clip(1 - feather / 0.08, 0, 1)
+    brushed = value_noise(size, 200, rng) * 0.5 + value_noise(size, 40, rng) * 0.5
+    heat = np.clip((v - 0.35) / 0.65, 0, 1)
+    band = 0.5 + 0.5 * np.sin(v * 9.0 + brushed * 2.0)
+    base = np.array((0.50, 0.485, 0.47))[None, None] * (0.92 + 0.16 * brushed)[..., None]
+    tint = np.stack([0.55 + 0.35 * band, 0.50 + 0.10 * np.sin(v * 9.0 + 2.0), 0.75 - 0.25 * band], -1)
+    albedo = base * (1 - 0.55 * heat[..., None]) + base * tint * 0.55 * heat[..., None]
+    albedo *= (1 - 0.45 * seam)[..., None]
+    rough = np.clip(0.30 + 0.10 * brushed + 0.12 * heat + 0.15 * seam, 0.15, 0.8)
+    metal = np.full_like(rough, 0.97)
+    height = -seam * 0.8 + (brushed - 0.5) * 0.08
+    gy, gx = np.gradient(height)
+    nrm = np.dstack([-gx * 3.0, -gy * 3.0, np.ones_like(gx)])
+    nrm /= np.linalg.norm(nrm, axis=2, keepdims=True)
+    return (to_image("petal_albedo", albedo, True), to_image("petal_orm", np.dstack([np.ones_like(rough), rough, metal]), False),
+            to_image("petal_normal", nrm * 0.5 + 0.5, False))
 
 
 def brickwork(k, s0, s1, lines, seed, side, spread):
@@ -1742,11 +1766,13 @@ def build_truck():
 def build_airbase():
     """Runway with markings and lights, taxiways, apron, tower and hangars."""
     b = Builder("airbase")
-    asphalt = material("tile_asphalt", (0.09, 0.09, 0.095), 0, 0.9, images=tiled_images("asphalt", 512, (0.088, 0.088, 0.092), 0.05, 0.18, 5))
+    asphalt = material("tile_asphalt", (0.09, 0.09, 0.095), 0, 0.9, images=tiled_images("asphalt", 1024, (0.088, 0.088, 0.092), 0.11, 0.30, 5))
     concrete = material("tile_concrete", (0.36, 0.35, 0.33), 0, 0.9, images=tiled_images("concrete", 512, (0.34, 0.335, 0.315), 0.03, 0.12, 6, 2))
-    white = material("paint_white", (0.70, 0.70, 0.68), 0, 0.65)
-    yellow = material("paint_yellow", (0.66, 0.44, 0.05), 0, 0.65)
-    rubber = material("paint_rubber", (0.022, 0.022, 0.024), 0, 0.8, alpha=0.55)
+    white = material("paint_white", (0.80, 0.80, 0.77), 0, 0.6)
+    yellow = material("paint_yellow", (0.72, 0.50, 0.06), 0, 0.6)
+    rubber = material("paint_rubber", (0.016, 0.016, 0.017), 0, 0.62, alpha=0.82)
+    joint = material("paint_joint", (0.020, 0.020, 0.021), 0, 0.9, alpha=0.85)
+    worn = material("paint_worn", (0.030, 0.030, 0.031), 0, 0.9, alpha=0.45)
     wall = material("wall", (0.46, 0.45, 0.42), 0, 0.85)
     steel = material("roof", (0.30, 0.34, 0.33), 0.35, 0.5)
     dark = material("dark", (0.03, 0.033, 0.036), 0.2, 0.6)
@@ -1802,16 +1828,65 @@ def build_airbase():
     lines = [(193.2, 193.8, -1415, 1415)] + [(30, 193, y - 0.3, y + 0.3) for y in (-1410, -480, 480, 1410)]
     lines += [(x - 0.2, x + 0.2, -380, 380) for x in (250, 330)] + [(250, 300, y - 0.15, y + 0.15) for y in range(-360, 361, 40)]
     paint(lines, 0.058, yellow)
+    # Concrete/asphalt slab joints across the runway and along its lanes.
+    joints = []
+    for y in np.arange(-length / 2 + 7.5, length / 2, 7.5):
+        joints.append((-width / 2 - 8, width / 2 + 8, y - 0.035, y + 0.035))
+    for x in (-22.5, -15.0, -7.5, 7.5, 15.0, 22.5):
+        joints.append((x - 0.03, x + 0.03, -length / 2 - 60, length / 2 + 60))
+    for y in np.arange(-420, 421, 7.5):
+        joints.append((204, 470, y - 0.035, y + 0.035))
+    for x in np.arange(211.5, 470, 7.5):
+        joints.append((x - 0.03, x + 0.03, -420, 420))
+    paint(joints, 0.046, joint)
+    # Tar snakes: sealed cracks wandering across the pavement.
+    cracks = []
+    crng = np.random.default_rng(5)
+    for _ in range(90):
+        x, y = crng.uniform(-width / 2 - 6, width / 2 + 6), crng.uniform(-length / 2 - 50, length / 2 + 50)
+        heading = crng.uniform(0, TAU)
+        for _ in range(int(crng.integers(4, 14))):
+            heading += crng.normal(0, 0.5)
+            nx, ny = x + 1.6 * math.cos(heading), y + 1.6 * math.sin(heading)
+            cracks.append((min(x, nx) - 0.05, max(x, nx) + 0.05, min(y, ny) - 0.05, max(y, ny) + 0.05))
+            x, y = nx, ny
+    paint(cracks, 0.047, joint)
+
     # Tyre rubber in the touchdown zones, denser on the wheel tracks.
     rng = np.random.default_rng(11)
     skids = []
     for end in (-1, 1):
-        for _ in range(150):
-            y = end * (length / 2 - abs(rng.normal(420, 130)))
-            x = rng.choice((-1, 1)) * rng.normal(2.6, 1.3)
-            w, run = rng.uniform(0.12, 0.3), rng.uniform(12, 55)
+        for _ in range(420):
+            y = end * (length / 2 - abs(rng.normal(420, 170)))
+            x = rng.choice((-1, 1)) * rng.normal(2.6, 1.5)
+            w, run = rng.uniform(0.10, 0.34), rng.uniform(12, 70)
             skids.append((x - w, x + w, y - run, y + run))
+        # Continuous dark wheel tracks from the threshold to past the touchdown zone.
+        for side in (-1, 1):
+            for k in range(60):
+                d0 = 20 + k * 14
+                x = side * (2.6 + rng.normal(0, 0.35))
+                w = rng.uniform(0.35, 0.75)
+                y0, y1 = sorted((end * (length / 2 - d0), end * (length / 2 - d0 - 14.5)))
+                skids.append((x - w, x + w, y0, y1))
+    # Rubber streaks along the centre from take-off rolls and braking.
+    for _ in range(160):
+        y = rng.uniform(-length / 2 + 100, length / 2 - 100)
+        x = rng.normal(0, 1.2)
+        w, run = rng.uniform(0.08, 0.22), rng.uniform(8, 40)
+        skids.append((x - w, x + w, y - run, y + run))
     paint(skids, 0.062, rubber)
+    # Weathering: rubber and grime worn into the paint, shown as dark flecks on markings.
+    flecks = []
+    for end in (-1, 1):
+        for _ in range(260):
+            y = end * (length / 2 - abs(rng.normal(330, 220)))
+            x = rng.choice((-1, 1)) * rng.normal(2.6, 1.6)
+            flecks.append((x - rng.uniform(0.1, 0.5), x + rng.uniform(0.1, 0.5), y - rng.uniform(0.2, 1.2), y + rng.uniform(0.2, 1.2)))
+    for _ in range(200):
+        y = rng.uniform(-length / 2 + 130, length / 2 - 160)
+        flecks.append((-rng.uniform(0.1, 0.45), rng.uniform(0.1, 0.45), y, y + rng.uniform(0.3, 1.5)))
+    paint(flecks, 0.064, worn)
 
     # Lights: small housings with glowing caps.
     def lights(points, mat, size=0.16):
@@ -1868,6 +1943,29 @@ def build_cockpit():
     verts = [v for r in rows for v in r]
     faces = [(i * n + j, i * n + j + 1, (i + 1) * n + j + 1, (i + 1) * n + j) for i in range(3) for j in range(n - 1)]
     b.mesh("shroud", verts, faces, leather, 60)
+    # Glareshield detail: stitched leather seams, fixing bolts, a row of
+    # caution/warning annunciators and small switches along the near edge.
+    stitch = material("stitch", (0.10, 0.085, 0.06), 0.0, 0.8)
+    bolt = material("bolt", (0.30, 0.30, 0.31), 0.9, 0.32)
+    lamp_off = material("annun_off", (0.05, 0.05, 0.05), 0.0, 0.4)
+    annun = {
+        "amber": material("annun_amber", (0.35, 0.20, 0.03), 0, 0.3, emission=(1.0, 0.55, 0.08)),
+        "red": material("annun_red", (0.35, 0.03, 0.02), 0, 0.3, emission=(1.0, 0.06, 0.03)),
+        "green": material("annun_green", (0.03, 0.30, 0.06), 0, 0.3, emission=(0.08, 1.0, 0.18)),
+    }
+    for side in (-1, 1):
+        b.box("seam", (side * 0.30, 0.95, -0.262), (0.006, 0.62, 0.004), stitch)
+        for i in range(9):
+            b.sphere("bolt", (side * (0.47 - 0.0), 0.66 + i * 0.075, -0.30 + 0.0 * i), (0.007, 0.007, 0.005), bolt, 10, 6)
+    labels = ["amber", "green", "amber", "red", "amber", "green", "amber", "red", "amber", "green", "amber", "amber"]
+    for i, kind in enumerate(labels):
+        x = -0.275 + 0.05 * i
+        lit = i in (1, 3, 5, 8)
+        b.box("annun", (x, 0.665, -0.318), (0.044, 0.030, 0.020), annun[kind] if lit else lamp_off, (math.radians(-35), 0, 0), 0.003)
+    for side in (-1, 1):
+        for i in range(3):
+            b.rod("toggle", (side * (0.36 + 0.035 * i), 0.65, -0.33), (side * (0.36 + 0.035 * i), 0.635, -0.345), 0.004, bolt, 8)
+            b.sphere("toggle_tip", (side * (0.36 + 0.035 * i), 0.633, -0.347), (0.006, 0.006, 0.006), knob, 8, 6)
     # Instrument panel with three displays.
     tilt = math.radians(-14)
     b.box("panel", (0, 0.712, -0.60), (1.04, 0.05, 0.50), dark, (tilt, 0, 0), 0.02)
@@ -2049,6 +2147,27 @@ def reduced(b, ob, level, ratio, small):
     return out
 
 
+def petal_uvs(ob):
+    """Unwrap nozzle petals by angle and station for the titanium texture."""
+    me = ob.data
+    slots = [i for i, m in enumerate(me.materials) if m and m.name.split(".")[0] == "petal"]
+    if not slots:
+        return
+    layer = (me.uv_layers.active or me.uv_layers.new(name="UVMap")).data
+    for poly in me.polygons:
+        if poly.material_index not in slots:
+            continue
+        angles = []
+        for li in poly.loop_indices:
+            x, y, z = me.vertices[me.loops[li].vertex_index].co
+            angles.append(math.atan2(z, x))
+        mean = math.atan2(sum(math.sin(a) for a in angles), sum(math.cos(a) for a in angles))
+        for li, a in zip(poly.loop_indices, angles):
+            x, y, z = me.vertices[me.loops[li].vertex_index].co
+            a = mean + (a - mean + math.pi) % (2 * math.pi) - math.pi
+            layer[li].uv = (a / TAU * 3.0, (y - 17.0) / 2.2)
+
+
 def export(b, uv, lods):
     if b.name.startswith("tree"):
         levels = {}
@@ -2070,6 +2189,7 @@ def export(b, uv, lods):
                 project_uvs(ob)
             elif "__tile_" in ob.name:
                 tile_uvs(ob, 0.22 if "cloth" in ob.name else 12.0)
+            petal_uvs(ob)
         if b.name != "airbase":
             occlusion(b, reach={"cockpit": 0.35, "hangar": 9, "tower": 6, "tank": 5}.get(b.name, 2.5))
     for ob in b.parts:

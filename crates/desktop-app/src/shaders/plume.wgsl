@@ -38,35 +38,58 @@ fn flame(p: vec3f, i: VOut) -> vec4f {
     let u = s / total;
     let churn = turbulence(vec3f(p.xy * 0.16, s * 0.055 - t * 2.9) + i.state.y);
     let churn2 = turbulence(vec3f(p.xy * 0.42, s * 0.16 - t * 5.3) + i.state.y * 1.7);
+    // Only the outer shear layer churns; the shock train stays steady.
     let wobble = (churn - 0.5) * 0.40 * u;
-    let r = length(p.xy + vec2f(wobble, (churn2 - 0.5) * 0.25 * u)) / radius;
+    let r_raw = length(p.xy) / radius;
+    let r = mix(r_raw, length(p.xy + vec2f(wobble, (churn2 - 0.5) * 0.25 * u)) / radius, smoothstep(0.45, 0.95, r_raw));
     // The jet boundary breathes with the shock cells, then the core closes.
     let phase = s / cell;
     let bound = (0.90 + 0.075 * sin(phase * 6.2832 - 1.2) * exp(-u * 1.8)) * mix(1.0, 0.50, u * u);
     let core = smoothstep(bound, bound * 0.35, r) * exp(-u * 2.0) * (1.0 - smoothstep(0.86, 1.0, u));
     let shear = exp(-pow((r - bound * 0.92) / (0.13 + 0.34 * u), 2.0)) * (1.0 - smoothstep(0.50, 1.0, u)) * smoothstep(0.0, 0.03, u) * (0.15 + 0.75 * churn + 0.3 * churn2);
-    let flicker = 0.88 + 0.12 * sin(t * 61.0 + i.state.y * 9.0) * sin(t * 37.0 + 1.0);
-    var light = vec3f(0.20, 0.36, 1.0) * core * 0.62 + vec3f(1.0, 0.56, 0.24) * smoothstep(0.55, 0.0, r) * exp(-u * 1.1) * (1.0 - smoothstep(0.7, 1.0, u)) * 0.8 + vec3f(1.0, 0.33, 0.07) * shear * 0.60 * exp(-u * 1.0) + vec3f(0.42, 0.16, 0.85) * shear * 0.13;
-    // Mach diamonds: each is a pair of cones that meet at the shock disc.
+    let flicker = 0.94 + 0.06 * sin(t * 61.0 + i.state.y * 9.0) * sin(t * 37.0 + 1.0);
+    // Translucent supersonic jet: a blue-white column leaving the nozzle,
+    // warming to amber downstream, wrapped in an orange shear layer.
+    let tail = 1.0 - smoothstep(0.70, 1.0, u);
+    let blue = vec3f(0.28, 0.48, 1.0) * core * 1.5 * exp(-u * 1.15);
+    let white = vec3f(0.75, 0.86, 1.0) * pow(core, 1.4) * 1.1 * exp(-u * 2.6);
+    let amber = vec3f(1.0, 0.46, 0.12) * smoothstep(1.05, 0.05, r) * exp(-u * 0.85) * tail * 0.62 * smoothstep(0.06, 0.26, u);
+    let rim = vec3f(1.0, 0.36, 0.08) * shear * 0.75 * exp(-u * 0.7);
+    var light = blue + white + amber + rim;
+    // Mach diamonds: each shock cell is a translucent diamond bounded by the
+    // bright oblique shocks, with an incandescent knot where they cross on
+    // the axis. Blue-white beside the nozzle, turning orange-amber downstream.
+    let rd = r_raw;
     var at = 0.55 * cell;
     var step_ = cell;
     for (var k = 0.0; k < cells; k += 1.0) {
         let x = (s - at) / step_;
-        let taper = select(abs(x) * 2.6, abs(x) * 1.75, x > 0.0);
-        let cone = (0.62 - taper) * bound;
-        let edge = smoothstep(cone + 0.10, cone - 0.16, r) * step(0.0, cone + 0.10);
-        let heart = exp(-pow(x * 4.6, 2.0) - pow(r * 3.0, 2.0));
-        let fade = pow(0.86, k) * flicker * (0.86 + 0.28 * churn2);
-        light += (vec3f(1.0, 0.62, 0.26) * edge * 2.6 + vec3f(1.0, 0.90, 0.78) * heart * 10.0) * fade;
-        // Faint conical shocks connect neighbouring diamonds.
-        let wall = abs(r - abs(fract(x + 0.5) - 0.5) * 1.5 * bound);
-        light += vec3f(0.45, 0.55, 1.0) * exp(-pow(wall / 0.075, 2.0)) * 0.32 * fade * step(abs(x), 0.5);
+        let age = clamp(k / max(cells - 1.0, 1.0), 0.0, 1.0);
+        let tint = mix(vec3f(0.50, 0.70, 1.0), vec3f(1.0, 0.56, 0.18), smoothstep(0.0, 0.8, age));
+        let knot_tint = mix(vec3f(0.85, 0.92, 1.0), vec3f(1.0, 0.80, 0.50), smoothstep(0.0, 0.85, age));
+        let ax = abs(x);
+        // Diamond half-width shrinks linearly from the crossing to the cell ends.
+        let half_w = 0.70 * bound * (1.0 - ax * 2.0);
+        let in_cell = step(ax, 0.5) * step(0.0, half_w);
+        // Distance to the oblique shock lines, measured across the radius.
+        let gap = abs(rd - half_w);
+        let edge = exp(-pow(gap / 0.040, 2.0)) * in_cell * smoothstep(1.05 * bound, 0.80 * bound, rd);
+        let inside = smoothstep(half_w, half_w - 0.10, rd) * in_cell;
+        // Shock disc across the jet at the crossing, and the hot knot on the axis.
+        let disc = exp(-pow(x * 11.0, 2.0)) * smoothstep(0.66 * bound, 0.30 * bound, rd);
+        let knot = exp(-pow(x * 7.0, 2.0) - pow(rd * 3.6, 2.0));
+        let fade = pow(0.84, k) * flicker * tail;
+        // Thin shock lines and hot knots, with only a faint fill, so the
+        // diamonds read as translucent shocks inside the luminous jet
+        // instead of a row of solid tiles.
+        light += tint * (inside * 0.04 + edge * 4.6) * fade;
+        light += knot_tint * (disc * 1.6 + knot * 11.0) * fade;
         at += step_;
         step_ *= 0.94;
     }
     light *= reheat;
-    let hazed = shear * 0.035 * reheat;
-    return vec4f(light / radius * 0.60, hazed / radius);
+    let hazed = (shear * 0.02 + core * 0.012) * reheat;
+    return vec4f(light / radius * 0.50, hazed / radius);
 }
 
 // Condensation cone: a thin shell that flares out behind the shock.
@@ -129,6 +152,12 @@ fn vapour(p: vec3f, i: VOut) -> vec4f {
     let p = (on - dir * 0.0 + dir * t) * 0.0 + dir * t + g.camera.xyz * 0.0;
     let n1 = textureSampleLevel(noise_map, tiled, vec2f(gap * 0.09 + dir.y * 1.9 + u * 0.7, s * 0.045 - g.camera.w * 2.1), 0.0);
     let n2 = textureSampleLevel(noise_map, tiled, vec2f(dir.x * 2.3 - u, s * 0.11 - g.camera.w * 3.3), 0.0);
-    let offset = (vec2f(n1.g + n2.b, n1.b + n2.g) - 1.0) * amount * clamp(26.0 / max(t, 6.0), 0.0, 1.2);
-    return vec4f(offset + p.xy * 0.0, 0.0, amount);
+    // Fine, fast shimmer on top of the slow billows.
+    let n3 = textureSampleLevel(noise_map, tiled, vec2f(gap * 0.31 + u * 1.3, s * 0.27 - g.camera.w * 6.7), 0.0);
+    // Subtle shimmer: small, fine ripples rather than big billows, so the
+    // shock diamonds stay crisp behind the hot exhaust.
+    let shimmer = (vec2f(n3.b, n3.g) - 0.5) * 0.8;
+    let slow = (vec2f(n1.g + n2.b, n1.b + n2.g) - 1.0) * 0.45;
+    let offset = (slow + shimmer) * amount * 0.22 * clamp(26.0 / max(t, 6.0), 0.0, 1.2);
+    return vec4f(offset + p.xy * 0.0, 0.0, amount * 0.3);
 }

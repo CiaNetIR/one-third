@@ -127,6 +127,34 @@ fn tap(uv: vec2f) -> vec3f { return min(textureSampleLevel(a_map, clamped, uv, 0
     return vec4f(c / 16.0, 1.0);
 }
 
+
+// FXAA (console-style, luma edge detection) on the tone-mapped picture.
+fn fl(uv: vec2f) -> f32 {
+    let c = textureSampleLevel(a_map, clamped, uv, 0.0).rgb;
+    return dot(c, vec3f(0.299, 0.587, 0.114));
+}
+
+fn fxaa(uv: vec2f) -> vec3f {
+    let e = g.size.zw;
+    let m = textureSampleLevel(a_map, clamped, uv, 0.0).rgb;
+    let lM = fl(uv);
+    let lNW = fl(uv + vec2f(-e.x, -e.y));
+    let lNE = fl(uv + vec2f(e.x, -e.y));
+    let lSW = fl(uv + vec2f(-e.x, e.y));
+    let lSE = fl(uv + vec2f(e.x, e.y));
+    let lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    let lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    if (lMax - lMin < max(0.0312, lMax * 0.125)) { return m; }
+    var dir = vec2f(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+    let reduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+    let rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
+    dir = clamp(dir * rcp, vec2f(-8.0), vec2f(8.0)) * e;
+    let a = 0.5 * (textureSampleLevel(a_map, clamped, uv + dir * (1.0 / 3.0 - 0.5), 0.0).rgb + textureSampleLevel(a_map, clamped, uv + dir * (2.0 / 3.0 - 0.5), 0.0).rgb);
+    let b = a * 0.5 + 0.25 * (textureSampleLevel(a_map, clamped, uv - dir * 0.5, 0.0).rgb + textureSampleLevel(a_map, clamped, uv + dir * 0.5, 0.0).rgb);
+    let lB = dot(b, vec3f(0.299, 0.587, 0.114));
+    return select(b, a, lB < lMin || lB > lMax);
+}
+
 // ACES (Hill's fit of the reference and output transforms).
 fn aces(c: vec3f) -> vec3f {
     let a = mat3x3f(vec3f(0.59719, 0.07600, 0.02840), vec3f(0.35458, 0.90834, 0.13383), vec3f(0.04823, 0.01566, 0.83777));
@@ -138,12 +166,12 @@ fn aces(c: vec3f) -> vec3f {
 
 @fragment fn fs_grade(i: VOut) -> @location(0) vec4f {
     let c = i.uv - 0.5;
-    var color = textureSampleLevel(a_map, clamped, i.uv, 0.0).rgb;
-    // A light sharpening restores edges after the multisample resolve.
+    var color = fxaa(i.uv);
+    // A light sharpening restores edges after the multisample resolve and FXAA.
     let e = g.size.zw;
     let blur = (textureSampleLevel(a_map, clamped, i.uv + vec2f(e.x, 0.0), 0.0).rgb + textureSampleLevel(a_map, clamped, i.uv - vec2f(e.x, 0.0), 0.0).rgb
         + textureSampleLevel(a_map, clamped, i.uv + vec2f(0.0, e.y), 0.0).rgb + textureSampleLevel(a_map, clamped, i.uv - vec2f(0.0, e.y), 0.0).rgb) * 0.25;
-    color = max(color + clamp((color - blur) * 0.22, -color * 0.25, color * 0.25), vec3f(0.0));
+    color = max(color + clamp((color - blur) * 0.42, -color * 0.30, color * 0.30), vec3f(0.0));
     let bloom = textureSampleLevel(b_map, clamped, i.uv, 0.0).rgb / 3.0;
     color = mix(color, bloom, 0.045) + bloom * 0.008;
     color *= g.sun.w * (1.0 - 0.55 * dot(c, c));

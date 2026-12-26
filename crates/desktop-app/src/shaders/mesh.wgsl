@@ -131,11 +131,20 @@ fn surface(i: VOut, front: bool, impostor: bool) -> Surface {
     let depth = textureLoad(scene_depth, vec2i(i.clip.xy), 0);
     if (i.clip.z < depth) { discard; }
     let nv = max(dot(n, v), 0.02);
-    let f = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
+    // Coated canopy: a slightly stronger, gold-green tinted reflection.
+    let f = 0.06 + 0.94 * pow(1.0 - nv, 4.0);
     let lit = cloud_shadow(i.rel + g.camera.xyz);
     let h = normalize(g.sun.xyz + v);
-    var color = sky(reflect(-v, n), 1.0) * f;
-    color += g.sun_color.rgb * lit * ggx(max(dot(n, h), 0.0), 0.0025) * 0.04 * 0.25;
-    color += m.base.rgb * irradiance(n) * m.base.a * 0.5;
-    return vec4f(min(color, vec3f(60.0)), clamp(m.base.a * 0.7 + f, 0.0, 1.0));
+    let coat = vec3f(1.0, 0.93, 0.72);
+    var color = sky(reflect(-v, n), 0.6) * f * coat * 1.15;
+    color += g.sun_color.rgb * lit * ggx(max(dot(n, h), 0.0), 0.0025) * 0.04 * 0.35;
+    // Fine scratches and dust on the transparency, lit by the sky.
+    let sc1 = textureSampleLevel(noise_map, tiled, i.uv * vec2f(9.0, 1.4) + vec2f(0.3, 0.1), 0.0);
+    let sc2 = textureSampleLevel(noise_map, tiled, i.uv * vec2f(1.6, 11.0) + vec2f(0.7, 0.4), 0.0);
+    let scratch = smoothstep(0.80, 0.90, sc1.b) * smoothstep(0.35, 0.65, sc1.r) + 0.6 * smoothstep(0.83, 0.92, sc2.g) * smoothstep(0.4, 0.7, sc2.b);
+    let dust = smoothstep(0.62, 0.80, sc2.r) * 0.25;
+    color += (irradiance(n) * 0.10 + sky(n, 3.0) * 0.05) * (scratch * 0.9 + dust);
+    let tint = mix(vec3f(1.0), vec3f(0.80, 0.70, 0.42), 0.35);
+    color += m.base.rgb * tint * irradiance(n) * m.base.a * 0.5;
+    return vec4f(min(color, vec3f(60.0)), clamp(m.base.a * 0.7 + f * 0.9 + scratch * 0.12, 0.0, 1.0));
 }

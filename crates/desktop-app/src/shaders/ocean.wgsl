@@ -70,6 +70,10 @@ const SWELL = array<vec4f, 6>(
     let r1 = textureSampleLevel(noise_map, tiled, world / 9.0 + t * vec2f(0.05, 0.03), 0.0);
     let r2 = textureSampleLevel(noise_map, tiled, world / 4.3 - t * vec2f(0.06, 0.045), 0.0);
     slope += (vec2f(r1.g, r1.b) + vec2f(r2.b, r2.g) - 1.0) * 0.16 * exp(-pixel * 9.0) * gust;
+    // Fine capillary ripples and wind streaks, only where a pixel is small.
+    let r3 = textureSampleLevel(noise_map, tiled, world / 1.7 + t * vec2f(0.11, -0.07), 0.0);
+    let r4 = textureSampleLevel(noise_map, tiled, world / 0.9 - t * vec2f(0.08, 0.13), 0.0);
+    slope += (vec2f(r3.b, r3.r) - 0.5) * 0.22 * exp(-pixel * 22.0) * gust + (vec2f(r4.g, r4.b) - 0.5) * 0.14 * exp(-pixel * 40.0);
     lost += 0.0012;
     let n = normalize(vec3f(-slope.x, 1.0, -slope.y));
 
@@ -89,7 +93,11 @@ const SWELL = array<vec4f, 6>(
     let hs = -half_.xz / max(half_.y, 0.05) - slope * 1.0;
     let facets = exp(-dot(hs, hs) / (2.0 * sigma2)) / (2.0 * PI * sigma2 * pow(max(half_.y, 0.2), 4.0));
     let glint_f = 0.02 + 0.98 * pow(1.0 - max(dot(v, half_), 0.0), 5.0);
-    let glint = g.sun_color.rgb * lit * facets * glint_f / (4.0 * max(v.y, 0.06)) * 0.5;
+    // Sparkle: sharp sun glints from the capillary facets near the camera.
+    let sparkle_n = textureSampleLevel(noise_map, tiled, world / 1.3 + t * vec2f(0.09, 0.05), 0.0);
+    let sparkle = pow(smoothstep(0.62, 0.86, sparkle_n.r * 0.55 + sparkle_n.b * 0.45), 2.0) * exp(-pixel * 18.0);
+    let mirror = pow(max(dot(r, g.sun.xyz), 0.0), 60.0);
+    let glint = g.sun_color.rgb * lit * (facets * glint_f / (4.0 * max(v.y, 0.06)) * 0.5 + sparkle * mirror * 9.0);
 
     // Water body: deep navy, teal where light scatters back from the shallows.
     let bed = max(-depth_here, 0.0);
@@ -113,7 +121,10 @@ const SWELL = array<vec4f, 6>(
     let surf_phase = sin(bed * 1.35 - t * 0.85 + lace.r * 6.0);
     let surf = smoothstep(4.2, 0.0, bed) * (0.35 + 0.65 * smoothstep(-0.1, 0.8, surf_phase));
     let edge = smoothstep(0.9, 0.0, bed);
-    let foam = clamp(caps * web * 1.4 + surf * web * 1.25 + edge * 0.85, 0.0, 1.0) * step(depth_here, 2.0);
+    // Lacy foam lines left behind the surf, drifting with the waves.
+    let lace3 = textureSampleLevel(noise_map, tiled, world / 2.4 + t * vec2f(-0.01, 0.015), log2(max(pixel * 1024.0 / 2.4, 1.0)));
+    let lace_foam = smoothstep(3.0, 0.3, bed) * smoothstep(0.55, 0.72, lace3.g * 0.6 + lace2.b * 0.5) * exp(-pixel * 3.0);
+    let foam = clamp(caps * web * 1.4 + surf * web * 1.25 + edge * 0.85 + lace_foam * 0.55, 0.0, 1.0) * step(depth_here, 2.0);
     color = mix(color, (g.sun_color.rgb * lit * max(g.sun.y, 0.0) + irradiance(n)) * 0.72 / PI * 1.05, foam);
     return vec4f(aerial(color, i.rel), 1.0);
 }
