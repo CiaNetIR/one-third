@@ -1,0 +1,158 @@
+name: Release
+
+# Builds the native game for Windows and Linux and publishes it as a GitHub
+# Release named after the workspace version. Run it by hand or push a v* tag.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  BLENDER: blender-4.3.2-linux-x64
+  BLENDER_SHA256: 4da1c956673c0485e63054e563ee69198cc8f80d8157dd7592dffc8a6a5592e6
+
+jobs:
+  assets:
+    name: Generate the 3D models
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - id: models
+        uses: actions/cache@v5
+        with:
+          path: assets/models
+          key: models-${{ env.BLENDER }}-${{ hashFiles('assets/scripts/*.py') }}
+      - name: Install Blender
+        if: steps.models.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libice6 libsm6 libx11-6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
+          curl -fsSL --retry 5 -o blender.tar.xz "https://download.blender.org/release/Blender4.3/$BLENDER.tar.xz"
+          echo "$BLENDER_SHA256  blender.tar.xz" | sha256sum --check
+          tar -xf blender.tar.xz -C "$RUNNER_TEMP"
+      - name: Generate the models
+        if: steps.models.outputs.cache-hit != 'true'
+        run: |
+          "$RUNNER_TEMP/$BLENDER/blender" --background --factory-startup --python assets/scripts/generate_models.py
+      - name: Check the models
+        run: |
+          for name in player_jet bandit_jet missile missile_radar cockpit airbase hangar tower tank truck tree_oak tree_pine tree_shrub; do
+            test -s "assets/models/$name.gltf"
+          done
+          ls -l assets/models
+      - uses: actions/upload-artifact@v7
+        with:
+          name: models
+          path: assets/models/*.gltf
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: ${{ matrix.name }}
+    needs: assets
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The older Ubuntu keeps the binary usable with glibc 2.35.
+          - { name: linux-x64, os: ubuntu-22.04, exe: air-dominion }
+          - { name: windows-x64, os: windows-latest, exe: air-dominion.exe }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install system packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev pkg-config libvulkan1 mesa-vulkan-drivers
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p desktop-app
+        env:
+          # Windows players need no Visual C++ runtime.
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: models
+          path: assets/models
+      - name: Assemble the package
+        run: |
+          folder="air-dominion-${{ matrix.name }}"
+          mkdir -p "$folder/assets/models" dist
+          cp "target/release/${{ matrix.exe }}" LICENSE README.md "$folder/"
+          cp assets/models/*.gltf "$folder/assets/models/"
+      - name: Render test pictures with the packaged game
+        run: |
+          mkdir pictures
+          cd "air-dominion-${{ matrix.name }}"
+          for scene in takeoff cockpit combat; do
+            "./${{ matrix.exe }}" --screenshot "../pictures/$scene-${{ matrix.name }}.png" --scene "$scene" --size 1280x720
+            test -s "../pictures/$scene-${{ matrix.name }}.png"
+          done
+      - name: Show the game log
+        if: always()
+        run: cat "${TMPDIR:-${TEMP:-/tmp}}/air-dominion.log" || true
+      - name: Pack
+        run: |
+          folder="air-dominion-${{ matrix.name }}"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a -tzip "dist/$folder.zip" "$folder"
+          else
+            tar -czf "dist/$folder.tar.gz" "$folder"
+          fi
+          cp pictures/takeoff-*.png dist/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        run: |
+          version="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$version" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match the workspace version $version" >&2
+            exit 1
+          fi
+          (cd dist && sha256sum -- *.zip *.tar.gz > SHA256SUMS)
+          cat > notes.md <<'NOTES'
+          Native test build for Windows and Linux.
+
+          - **Windows 10 or 11, 64-bit:** unpack `air-dominion-windows-x64.zip` and run `air-dominion.exe`. The program is not signed, so SmartScreen may ask first: choose **More info**, then **Run anyway**.
+          - **Linux, 64-bit, glibc 2.35 or newer:** unpack `air-dominion-linux-x64.tar.gz` and run `./air-dominion`. It needs a Vulkan driver.
+
+          Keep the `assets` folder next to the program. The game writes `air-dominion.log` to the folder for temporary files.
+          NOTES
+          # An existing release is never overwritten; raise the version instead.
+          gh release create "$version" dist/* --target "$GITHUB_SHA" --title "AIR DOMINION $version" --notes-file notes.md --generate-notes
