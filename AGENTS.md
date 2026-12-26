@@ -22,7 +22,7 @@ Skill names refer to directories in [.agents/skills](.agents/skills).
 | 3 | Aerodynamics Engineer | `AerodynamicsModel` implementations, coefficient data, atmosphere | `aerodynamics-engineering` |
 | 4 | Aircraft Systems Engineer | `aircraft-systems` | `aircraft-systems-simulation` |
 | 5 | Combat and AI Engineer | `combat`, `simulation`, AI pilots | `combat-gameplay-engineering`, `game-ai-engineering` |
-| 6 | Rendering and WGSL Engineer | `renderer`, scene and effects code in `web/js` | `real-time-rendering`, `wgsl-shader-engineering` |
+| 6 | Rendering and WGSL Engineer | `renderer`, `desktop-app`, scene and effects code in `web/js` | `real-time-rendering`, `wgsl-shader-engineering` |
 | 7 | 3D Asset and Terrain Engineer | `assets`, `web/assets`, terrain, sky and clouds in `web/js` | `3d-asset-pipeline`, `terrain-and-environment-engineering` |
 | 8 | Audio Engineer | `audio`, `web/js/audio.js` | `game-audio-engineering` |
 | 9 | UI/UX and HUD Engineer | `ui`, `web/index.html`, `web/css`, HUD and input code in `web/js` | `game-ui-ux-engineering` |

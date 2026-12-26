@@ -3,45 +3,70 @@
 [![CI](https://github.com/CiaNetIR/one-third/actions/workflows/ci.yml/badge.svg)](https://github.com/CiaNetIR/one-third/actions/workflows/ci.yml)
 [![Pages](https://github.com/CiaNetIR/one-third/actions/workflows/pages.yml/badge.svg)](https://github.com/CiaNetIR/one-third/actions/workflows/pages.yml)
 
-AIR DOMINION is a combat flight simulator that runs in the browser, on desktop and on phones. You fly a twin-engine fighter over a chain of islands and fight waves of enemy jets with a cannon and guided missiles.
+[![Release](https://github.com/CiaNetIR/one-third/actions/workflows/release.yml/badge.svg)](https://github.com/CiaNetIR/one-third/actions/workflows/release.yml)
 
-The simulation is written in Rust and compiled to WebAssembly. Three.js draws it with WebGL2.
+AIR DOMINION is a combat flight simulator for Windows and Linux. You take off from an island airbase in a twin-engine fighter and fight waves of enemy jets with a cannon and guided missiles.
+
+The game is written in Rust and draws with `wgpu` on DirectX 12 or Vulkan. Blender scripts build every 3D model. An earlier, simpler client runs in the browser.
+
+## Download
+
+Get the newest build from [Releases](https://github.com/CiaNetIR/one-third/releases/latest).
+
+- **Windows 10 or 11:** unpack `air-dominion-windows-x64.zip` and run `air-dominion.exe`. The program is not signed, so SmartScreen may ask first.
+- **Linux:** unpack `air-dominion-linux-x64.tar.gz` and run `./air-dominion`. It needs glibc 2.35 and a Vulkan driver.
+
+Keep the `assets` folder next to the program. If the frame rate is low, reduce **3D resolution** in the menu. `air-dominion --help` lists the command line options.
 
 ## Features
 
-- **Flight:** six degrees of freedom at 120 Hz, nonlinear lift and drag with stall and wave drag, an afterburning turbofan, fuel burn and fly-by-wire limits of 9 g.
-- **Combat:** a 20 mm cannon with a lead pipper, AIM-9X and AIM-120 missiles with proportional navigation, seeker lock, flares and chaff, and a radar warning receiver.
-- **Opponents:** computer pilots fly the same physics as you do. Waves grow from three to five jets, and the pilots get more skilled.
-- **Graphics:** physically based materials, ACES tone mapping, atmospheric scattering, clouds, an animated ocean, shadows, bloom, contrails, and explosions.
-- **Views:** chase, cockpit with working displays, and tactical.
-- **Sound:** engines, weapons, warnings and explosions are synthesised with Web Audio.
+- **Flight:** six degrees of freedom at 120 Hz, with aerodynamics from F-16 wind-tunnel tables (NASA TP-1538), stall and wave drag, fly-by-wire limits, landing gear, flaps and wheel brakes.
+- **Combat:** a 20 mm cannon with a lead pipper, infrared and radar missiles with proportional navigation, seeker lock, flares and chaff, and a radar warning receiver.
+- **Opponents:** computer pilots fly the same physics as you do. Waves grow and the pilots get more skilled.
+- **Graphics:** 4K physically based materials, cascaded shadows, ambient occlusion, volumetric clouds, a simulated ocean, afterburner shock diamonds, vapour cones, wingtip vortices, bloom, motion blur, depth of field and ACES grading in HDR.
+- **Detail that follows distance:** three levels for each aircraft, building and tree, instanced drawing, and culling by view, distance and terrain.
+- **Views:** chase, cockpit with working displays, flyby and orbit.
+- **Sound:** engines, weapons, warnings and explosions are synthesised while you play.
 
 ## Controls
 
-| Action | Keyboard and mouse | Gamepad | Touch |
-| --- | --- | --- | --- |
-| Pitch and roll | W S A D or arrow keys | Left stick | Left stick |
-| Rudder | Q E | Right stick or bumpers | — |
-| Throttle | Shift up, Ctrl or Z down | Triggers | Slider |
-| Cannon | Space or left click | A | GUN |
-| Launch missile | F or right click | X | MSL |
-| Flares and chaff | X | B | FLARE |
-| Next target | T | Y | LOCK |
-| Switch missile | R | Left stick click | 9X IR / 120 RDR |
-| Airbrake | B | — | — |
-| Camera | C | Back | CAM |
-| Pause | P or Esc | Start | II |
-| Mouse flight, sound | M, N | — | — |
+| Action | Keyboard and mouse | Gamepad |
+| --- | --- | --- |
+| Pitch and roll | W S A D, arrow keys or mouse | Left stick |
+| Rudder | Q E | Bumpers |
+| Throttle | Shift up, Ctrl down | Triggers |
+| Cannon | Space or left button | A |
+| Launch missile | M or right button | B |
+| Switch weapon | Tab | Y |
+| Next target | T | X |
+| Flares and chaff | X | Left stick click |
+| Landing gear, flaps | G, F | D-pad up, left |
+| Wheel brakes, airbrake | B, H | D-pad down |
+| Camera, look around | V, hold C | Back |
+| Mouse flight | N | — |
+| Full screen, statistics | F11, F3 | — |
+| Menu | Esc | Start |
 
-Graphics quality (Low, Medium, High, Ultra), camera and sound are in the settings of the start and pause menus. The game picks a preset from your device and lowers the resolution when frames get slow.
+The browser client shows its own keys in its start menu.
 
 ## Build and run
 
-You need Rust 1.85 or newer from [rustup](https://rustup.rs), [`wasm-pack`](https://github.com/drager/wasm-pack) and Node.js 22 or newer.
+You need Rust 1.85 or newer from [rustup](https://rustup.rs) and Blender 4.3. On Linux, also install `libasound2-dev`, `libudev-dev` and `pkg-config`.
 
 ```sh
 git clone https://github.com/CiaNetIR/one-third.git
 cd one-third
+blender --background --factory-startup --python assets/scripts/generate_models.py
+cargo run --release -p desktop-app
+```
+
+The models are generated once, which takes a few minutes. They are not stored in Git.
+
+### Browser client
+
+It also needs [`wasm-pack`](https://github.com/drager/wasm-pack) and Node.js 22 or newer.
+
+```sh
 rustup target add wasm32-unknown-unknown
 wasm-pack build crates/web-bindings --target web --out-dir ../../web/pkg --release
 npm --prefix web ci
@@ -61,7 +86,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-## Deploy
+## Release and deploy
+
+[`release.yml`](.github/workflows/release.yml) builds the models and both desktop packages, renders test pictures with them and publishes a GitHub Release. Raise `version` in `Cargo.toml`, then run the workflow from the **Actions** tab or push a matching `v*` tag.
 
 [`pages.yml`](.github/workflows/pages.yml) builds the game and publishes it to GitHub Pages on every push to `main`. Turn it on once under **Settings → Pages → Build and deployment → Source: GitHub Actions**.
 
@@ -73,23 +100,20 @@ cargo test --workspace --locked
 | [`crates/aircraft-systems`](crates/aircraft-systems) | Turbofan, fuel, system health and sensor interfaces |
 | [`crates/combat`](crates/combat) | Cannon, missiles, seekers, countermeasures, computer pilots |
 | [`crates/simulation`](crates/simulation) | Mission: aircraft, projectiles, terrain, waves, scoring |
+| [`crates/desktop-app`](crates/desktop-app) | Windows and Linux client: graphics, HUD, menus, sound output, input |
 | [`crates/web-bindings`](crates/web-bindings) | WebAssembly interface and input mapping |
-| [`crates/renderer`](crates/renderer), [`crates/audio`](crates/audio), [`crates/ui`](crates/ui) | Platform-neutral camera, sound and HUD types |
+| [`crates/renderer`](crates/renderer), [`crates/audio`](crates/audio), [`crates/ui`](crates/ui) | Platform-neutral camera frames, sound synthesis and HUD values |
 | [`web`](web) | Three.js client: graphics, HUD, sound and controls |
-| [`assets/scripts`](assets/scripts) | Blender script that generates the 3D models |
+| [`assets/scripts`](assets/scripts) | Blender scripts that generate the 3D models |
 | [`tests`](tests) | Tests that span several crates |
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the design.
 
-## 3D models
+## 3D models and data
 
-A Blender script models the aircraft, missile and cockpit and paints their textures, so the project contains no third-party art. To regenerate them:
+Blender scripts in [`assets/scripts`](assets/scripts) model the aircraft, weapons, cockpit, airbase and trees, build their levels of detail and paint their textures, so the project contains no third-party art. The browser client uses its own lighter models in [`web/assets`](web/assets).
 
-```sh
-blender --background --factory-startup --python assets/scripts/generate_models.py
-```
-
-The flight coefficients follow textbook trends for a large twin-engine fighter. They are not measured data from a real aircraft.
+The aircraft is fictional. Its aerodynamics start from published wind-tunnel data for the F-16 and are adapted to a larger twin-engine fighter.
 
 ## Contributing
 
