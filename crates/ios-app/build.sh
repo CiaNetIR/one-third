@@ -19,7 +19,12 @@ case $kind in
     ;;
   simulator)
     sdk=iphonesimulator platform=iPhoneSimulator
-    target=aarch64-apple-ios-sim triple=arm64-apple-ios$IPHONEOS_DEPLOYMENT_TARGET-simulator
+    # The simulator runs programs of the Mac's own processor.
+    if [ "$(uname -m)" = arm64 ]; then
+      target=aarch64-apple-ios-sim triple=arm64-apple-ios$IPHONEOS_DEPLOYMENT_TARGET-simulator
+    else
+      target=x86_64-apple-ios triple=x86_64-apple-ios$IPHONEOS_DEPLOYMENT_TARGET-simulator
+    fi
     link=-Wl,-adhoc_codesign
     ;;
   *)
