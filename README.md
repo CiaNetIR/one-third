@@ -51,7 +51,7 @@ The browser client shows its own keys in its start menu.
 
 ## Build and run
 
-You need Rust 1.85 or newer from [rustup](https://rustup.rs) and Blender 4.3. On Linux, also install `libasound2-dev`, `libudev-dev` and `pkg-config`.
+You need Rust 1.85 or newer from [rustup](https://rustup.rs) and Blender 4.3 with [Pillow](https://pypi.org/project/pillow/) in its Python. On Linux, also install `libasound2-dev`, `libudev-dev` and `pkg-config`.
 
 ```sh
 git clone https://github.com/CiaNetIR/one-third.git

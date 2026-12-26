@@ -35,7 +35,7 @@ jobs:
         if: steps.models.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libice6 libsm6 libx11-6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-dejavu-mono libegl1 libgl1 libice6 libsm6 libx11-6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
           # download.blender.org answers 403 to GitHub's runners, so use its mirrors.
           # The checksum below decides whether the file is the official one.
           for mirror in mirrors.ocf.berkeley.edu/blender mirror.clarkson.edu/blender ftp.nluug.nl/pub/graphics/blender; do
@@ -43,6 +43,10 @@ jobs:
           done
           echo "$BLENDER_SHA256  blender.tar.xz" | sha256sum --check
           tar -xf blender.tar.xz -C "$RUNNER_TEMP"
+          # The display and stencil textures are drawn with Pillow, which Blender lacks.
+          python="$RUNNER_TEMP/$BLENDER/4.3/python/bin/python3.11"
+          "$python" -m ensurepip
+          "$python" -m pip install --only-binary=:all: pillow==13.0.0
       - name: Generate the models
         if: steps.models.outputs.cache-hit != 'true'
         run: |
