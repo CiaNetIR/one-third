@@ -1,0 +1,17 @@
+[package]
+name = "combat"
+description = "Weapons, ballistics, missile guidance, target tracking and damage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+aircraft-systems.workspace = true
+flight-model.workspace = true
+glam.workspace = true
+
+[lints]
+workspace = true

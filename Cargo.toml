@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/flight-model",
+    "crates/aircraft-systems",
+    "crates/combat",
+    "crates/renderer",
+    "crates/audio",
+    "crates/ui",
+    "crates/web-bindings",
+    "tests",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/CiaNetIR/one-third"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+flight-model = { path = "crates/flight-model" }
+aircraft-systems = { path = "crates/aircraft-systems" }
+combat = { path = "crates/combat" }
+renderer = { path = "crates/renderer" }
+ui = { path = "crates/ui" }
+
+# Third-party crates. wgpu 26 is the newest line that supports Rust 1.85;
+# move it together with `naga` and `rust-version`.
+bytemuck = { version = "1.21", features = ["derive"] }
+console_error_panic_hook = "0.1.7"
+glam = { version = "0.30", features = ["bytemuck"] }
+naga = { version = "26", features = ["wgsl-in"] }
+wasm-bindgen = "0.2.100"
+wasm-bindgen-futures = "0.4.50"
+wgpu = { version = "26", default-features = false, features = ["std", "webgpu", "wgsl"] }
+winit = { version = "0.30.9", default-features = false, features = ["rwh_06", "x11"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

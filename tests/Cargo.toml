@@ -1,0 +1,33 @@
+[package]
+name = "integration-tests"
+description = "Workspace-level integration tests that exercise only public crate APIs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[test]]
+name = "flight_model_tests"
+path = "flight_model_tests.rs"
+
+[[test]]
+name = "cross_crate_tests"
+path = "cross_crate_tests.rs"
+
+[dependencies]
+flight-model.workspace = true
+glam.workspace = true
+
+[dev-dependencies]
+aircraft-systems.workspace = true
+combat.workspace = true
+renderer.workspace = true
+ui.workspace = true
+
+[lints]
+workspace = true

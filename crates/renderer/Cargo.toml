@@ -1,0 +1,20 @@
+[package]
+name = "renderer"
+description = "Backend-neutral scene description, camera and renderer interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+glam.workspace = true
+
+[dev-dependencies]
+flight-model.workspace = true
+naga.workspace = true
+
+[lints]
+workspace = true

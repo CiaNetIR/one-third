@@ -1,0 +1,15 @@
+[package]
+name = "flight-model"
+description = "Rigid-body flight dynamics: state, controls, force accumulation and model traits"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam.workspace = true
+
+[lints]
+workspace = true

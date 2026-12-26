@@ -1,0 +1,18 @@
+[package]
+name = "ui"
+description = "HUD telemetry, radar display model and menu state machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+aircraft-systems.workspace = true
+combat.workspace = true
+flight-model.workspace = true
+glam.workspace = true
+
+[lints]
+workspace = true
