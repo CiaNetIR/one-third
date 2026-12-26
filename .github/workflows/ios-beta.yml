@@ -1,0 +1,215 @@
+name: iOS beta
+
+# Builds the iOS app without a signature, starts it in the simulator, and
+# publishes the package as a prerelease. Testers sign it themselves.
+on:
+  workflow_dispatch:
+    inputs:
+      beta:
+        description: Number of the beta; an existing release is never overwritten
+        default: "1"
+        required: true
+      publish:
+        description: Publish the package as a prerelease
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-beta
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  BLENDER: blender-4.3.2-linux-x64
+  BLENDER_SHA256: 4da1c956673c0485e63054e563ee69198cc8f80d8157dd7592dffc8a6a5592e6
+
+jobs:
+  # Same steps and cache as in release.yml; change them together.
+  assets:
+    name: Generate the 3D models
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - id: models
+        uses: actions/cache@v5
+        with:
+          path: assets/models
+          key: models-${{ env.BLENDER }}-${{ hashFiles('assets/scripts/*.py') }}
+      - name: Install Blender
+        if: steps.models.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core fonts-dejavu-mono libegl1 libgl1 libice6 libsm6 libx11-6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
+          # download.blender.org answers 403 to GitHub's runners, so use its mirrors.
+          # The checksum below decides whether the file is the official one.
+          for mirror in mirrors.ocf.berkeley.edu/blender mirror.clarkson.edu/blender ftp.nluug.nl/pub/graphics/blender; do
+            curl -fsSL --retry 2 --max-time 600 -o blender.tar.xz "https://$mirror/release/Blender4.3/$BLENDER.tar.xz" && break
+          done
+          echo "$BLENDER_SHA256  blender.tar.xz" | sha256sum --check
+          tar -xf blender.tar.xz -C "$RUNNER_TEMP"
+          # The display and stencil textures are drawn with Pillow, which Blender lacks.
+          python="$RUNNER_TEMP/$BLENDER/4.3/python/bin/python3.11"
+          "$python" -m ensurepip
+          "$python" -m pip install --only-binary=:all: pillow==13.0.0
+      - name: Generate the models
+        if: steps.models.outputs.cache-hit != 'true'
+        run: |
+          "$RUNNER_TEMP/$BLENDER/blender" --background --factory-startup --python assets/scripts/generate_models.py
+      - name: Check the models
+        run: |
+          for name in player_jet bandit_jet missile missile_radar cockpit airbase hangar tower tank truck tree_oak tree_pine tree_shrub; do
+            test -s "assets/models/$name.gltf"
+          done
+          ls -l assets/models
+      - uses: actions/upload-artifact@v7
+        with:
+          name: models
+          path: assets/models/*.gltf
+          if-no-files-found: error
+          retention-days: 7
+
+  app:
+    name: Build the app
+    needs: assets
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      BETA: ${{ inputs.beta }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the number of the beta
+        run: "[[ $BETA =~ ^[1-9][0-9]*$ ]]"
+      - name: Install Rust and Pillow
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-ios --target aarch64-apple-ios-sim
+          rustup default stable
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install --only-binary=:all: pillow==13.0.0
+          echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
+          xcodebuild -version
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v8
+        with:
+          name: models
+          path: assets/models
+      - name: Build for the iPhone
+        run: bash crates/ios-app/build.sh device Payload "$BETA"
+      - name: Build for the simulator
+        run: bash crates/ios-app/build.sh simulator simulator "$BETA"
+      - name: Check the app
+        run: |
+          app=Payload/AirDominion.app
+          file "$app/AirDominion"
+          lipo -info "$app/AirDominion"
+          [ "$(lipo -archs "$app/AirDominion")" = arm64 ]
+          xcrun vtool -show-build "$app/AirDominion" | tee build.txt
+          grep -q 'platform IOS$' build.txt
+          otool -L "$app/AirDominion"
+          plutil -p "$app/Info.plist"
+          [ "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = ir.cianet.airdominion ]
+          [ "$(ls "$app"/assets/models/*.gltf | wc -l)" -eq 13 ]
+          test -s "$app/AppIcon60x60@2x.png"
+          test -s "$app/AppIcon60x60@3x.png"
+      - name: Pack
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          ipa="AirDominion-v$version-beta$BETA-ios-unsigned.ipa"
+          mkdir dist
+          zip -qryX "dist/$ipa" Payload
+          unzip -l "dist/$ipa"
+          unzip -tq "dist/$ipa"
+          cd dist
+          shasum -a 256 "$ipa" | tee SHA256SUMS.txt
+          ls -l
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ipa
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+      - name: Start the app in the simulator
+        run: |
+          mkdir pictures
+          bundle=ir.cianet.airdominion
+          device=$(xcrun simctl create beta "iPhone 16 Pro")
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" simulator/AirDominion.app
+          log="$(xcrun simctl get_app_container "$device" "$bundle" data)/Documents/air-dominion.log"
+          for scene in menu runway air; do
+            rm -f "$log"
+            if [ "$scene" = menu ]; then unset SIMCTL_CHILD_AIR_DOMINION_START; else export SIMCTL_CHILD_AIR_DOMINION_START=$scene; fi
+            pid=$(xcrun simctl launch --terminate-running-process "$device" "$bundle" | sed 's/.*: //')
+            for _ in $(seq 60); do
+              grep -q 'frames/s' "$log" 2>/dev/null && break
+              sleep 3
+            done
+            xcrun simctl io "$device" screenshot "pictures/$scene.png"
+            echo "--- $scene"
+            cat "$log"
+            ps -o rss=,command= -p "$pid"
+            grep -q 'frames/s' "$log"
+            if grep -Eq 'internal error|stopped' "$log"; then exit 1; fi
+          done
+      - name: Show crash reports
+        if: failure()
+        run: |
+          find ~/Library/Logs/DiagnosticReports -name 'AirDominion*' -exec head -c 6000 {} \; || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: simulator-pictures
+          path: pictures/*
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    name: Publish
+    if: inputs.publish
+    needs: app
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BETA: ${{ inputs.beta }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ipa
+          path: dist
+      - name: Publish the prerelease
+        run: |
+          version="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          (cd dist && sha256sum --check SHA256SUMS.txt)
+          cat > notes.md <<'NOTES'
+          Unsigned beta for iPhone and iPad with iOS 16 or newer. It runs on Metal and is played with touch controls.
+
+          ## Install with Feather
+
+          1. Download the .ipa file below in Safari on the iPhone.
+          2. In Feather, import your certificate (.p12 and .mobileprovision) if you have not done so. An ad hoc profile must contain the identifier of this device.
+          3. Import the .ipa file in Feather, sign it with that certificate, and install it. If the profile is for one app only, set the bundle identifier to the one in the profile.
+          4. If iOS asks for it, turn on Developer Mode under Settings, Privacy & Security.
+
+          ## Controls
+
+          - **Left thumb:** stick. Pull down to climb, left and right to roll.
+          - **Right lever:** throttle. The amber part at the top is the afterburner.
+          - **GUN, MSL, FLARES:** hold to fire the cannon, tap for a missile, hold for flares.
+          - **TGT, WPN:** next target, infrared or radar missile.
+          - **< and >:** rudder and steering on the ground. **BRAKE:** wheel brakes and air brake.
+          - **GEAR, FLAPS, VIEW, ||:** top right. Drag the sky to look around.
+
+          If the game is slow, lower **3D resolution** in the menu. To report a problem, send air-dominion.log from the folder AIR DOMINION in the Files app.
+          NOTES
+          gh release create "$version-ios-beta$BETA" dist/* --prerelease --latest=false --target "$GITHUB_SHA" --title "AIR DOMINION $version for iOS, beta $BETA" --notes-file notes.md
