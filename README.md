@@ -16,7 +16,9 @@ Get the newest build from [Releases](https://github.com/CiaNetIR/one-third/relea
 - **Windows 10 or 11:** unpack `air-dominion-windows-x64.zip` and run `air-dominion.exe`. The program is not signed, so SmartScreen may ask first.
 - **Linux:** unpack `air-dominion-linux-x64.tar.gz` and run `./air-dominion`. It needs glibc 2.35 and a Vulkan driver.
 
-Keep the `assets` folder next to the program. If the frame rate is low, reduce **3D resolution** in the menu. `air-dominion --help` lists the command line options.
+- **iPhone and iPad (beta):** the newest `v*-ios-beta*` prerelease under [Releases](https://github.com/CiaNetIR/one-third/releases) has an unsigned `.ipa` for iOS 16 or newer. Sign and install it with your own certificate, for example in Feather.
+
+On a computer, keep the `assets` folder next to the program. If the frame rate is low, reduce **3D resolution** in the menu. `air-dominion --help` lists the command line options.
 
 ## Features
 
@@ -47,6 +49,8 @@ Keep the `assets` folder next to the program. If the frame rate is low, reduce *
 | Full screen, statistics | F11, F3 | — |
 | Menu | Esc | Start |
 
+On iPhone and iPad, the left thumb flies with a stick and the right thumb has the throttle lever and the weapons. The menu explains every button.
+
 The browser client shows its own keys in its start menu.
 
 ## Build and run
@@ -61,6 +65,18 @@ cargo run --release -p desktop-app
 ```
 
 The models are generated once, which takes a few minutes. They are not stored in Git.
+
+### iOS app
+
+On a Mac with Xcode, after generating the models:
+
+```sh
+rustup target add aarch64-apple-ios
+python3 -m pip install pillow
+bash crates/ios-app/build.sh device Payload
+```
+
+This makes `Payload/AirDominion.app` without a signature. Use `simulator` instead of `device`, and the target `aarch64-apple-ios-sim`, for the simulator.
 
 ### Browser client
 
@@ -90,6 +106,8 @@ cargo test --workspace --locked
 
 [`release.yml`](.github/workflows/release.yml) builds the models and both desktop packages, renders test pictures with them and publishes a GitHub Release. Raise `version` in `Cargo.toml`, then run the workflow from the **Actions** tab or push a matching `v*` tag.
 
+[`ios-beta.yml`](.github/workflows/ios-beta.yml) builds the unsigned iOS app, starts it in the simulator and publishes the `.ipa` as a prerelease. Run it from the **Actions** tab with the number of the beta.
+
 [`pages.yml`](.github/workflows/pages.yml) builds the game and publishes it to GitHub Pages on every push to `main`. Turn it on once under **Settings → Pages → Build and deployment → Source: GitHub Actions**.
 
 ## Project layout
@@ -100,7 +118,8 @@ cargo test --workspace --locked
 | [`crates/aircraft-systems`](crates/aircraft-systems) | Turbofan, fuel, system health and sensor interfaces |
 | [`crates/combat`](crates/combat) | Cannon, missiles, seekers, countermeasures, computer pilots |
 | [`crates/simulation`](crates/simulation) | Mission: aircraft, projectiles, terrain, waves, scoring |
-| [`crates/desktop-app`](crates/desktop-app) | Windows and Linux client: graphics, HUD, menus, sound output, input |
+| [`crates/desktop-app`](crates/desktop-app) | Windows and Linux client: graphics, HUD, menus, sound output, input. Also the shared game with touch controls |
+| [`crates/ios-app`](crates/ios-app) | iOS app: C interface to the game, UIKit host, icon and build script |
 | [`crates/web-bindings`](crates/web-bindings) | WebAssembly interface and input mapping |
 | [`crates/renderer`](crates/renderer), [`crates/audio`](crates/audio), [`crates/ui`](crates/ui) | Platform-neutral camera frames, sound synthesis and HUD values |
 | [`web`](web) | Three.js client: graphics, HUD, sound and controls |
