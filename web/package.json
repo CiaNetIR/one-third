@@ -1,0 +1,15 @@
+{
+  "name": "air-dominion-web",
+  "private": true,
+  "version": "0.2.0",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild js/main.js --bundle --format=esm --target=es2022 --minify --sourcemap --external:../pkg/web_bindings.js --outfile=build/app.js",
+    "watch": "npm run build -- --watch"
+  },
+  "dependencies": {
+    "esbuild": "0.28.2",
+    "three": "0.188.0"
+  }
+}

@@ -2,72 +2,133 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a1218" />
+    <meta name="description" content="AIR DOMINION: a combat flight simulator that runs in the browser." />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>AIR DOMINION</title>
-    <link rel="icon" href="data:," />
-    <style>
-      html,
-      body {
-        margin: 0;
-        height: 100%;
-        background: #0b0f14;
-        color: #d7e0ea;
-        font: 16px/1.5 system-ui, sans-serif;
-      }
-      #viewport {
-        display: block;
-        width: 100vw;
-        height: 100vh;
-        height: 100dvh;
-      }
-      #status {
-        position: fixed;
-        inset: auto 0 0 0;
-        margin: 0;
-        padding: 12px 16px;
-        background: rgb(0 0 0 / 60%);
-      }
-      #status[data-state="error"] {
-        color: #ff9b8a;
-      }
-    </style>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%237dffb2' d='M16 2l3 11 11 9v3l-11-3-1 5 3 3H11l3-3-1-5-11 3v-3l11-9z'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="css/style.css" />
   </head>
-  <body>
-    <canvas id="viewport" tabindex="0" aria-label="AIR DOMINION flight view"></canvas>
-    <p id="status" role="status">Loading…</p>
-    <noscript>AIR DOMINION needs JavaScript and WebGPU.</noscript>
+  <body data-state="loading">
+    <canvas id="viewport" tabindex="0" aria-label="Flight view"></canvas>
+    <canvas id="hud" aria-hidden="true"></canvas>
 
-    <script type="module">
-      const status = document.getElementById("status");
+    <div id="controls" aria-label="Touch controls">
+      <div id="stick"><div id="knob"></div></div>
+      <div id="throttle" aria-label="Throttle">
+        <div class="track"><div id="throttle-fill"></div><i></i></div>
+        <span id="throttle-text">80</span>
+      </div>
+      <button class="pad-button gun" data-control="gun">GUN<small id="count-gun"></small></button>
+      <button class="pad-button missile" data-control="missile">MSL<small id="count-missile"></small></button>
+      <button class="pad-button flares" data-control="flares">FLARE<small id="count-flares"></small></button>
+      <button class="pad-button target" data-control="nextTarget">LOCK</button>
+      <button class="pad-button weapon" data-control="switchWeapon"><span id="weapon-name">9X IR</span></button>
+      <button class="pad-button camera" data-action="camera">CAM</button>
+      <button class="pad-button pause" data-action="pause" aria-label="Pause">II</button>
+    </div>
 
-      function report(message, state = "ok") {
-        status.textContent = message;
-        status.dataset.state = state;
-      }
+    <main id="menu" class="screen scroll">
+      <header>
+        <h1>AIR DOMINION</h1>
+        <p>Hold the sky. Outfly every wave.</p>
+      </header>
+      <button class="primary" data-act="play">Fly mission</button>
+      <div class="row" role="group" aria-label="Difficulty">
+        <button data-setting="difficulty" data-value="rookie">Rookie</button>
+        <button data-setting="difficulty" data-value="veteran">Veteran</button>
+        <button data-setting="difficulty" data-value="ace">Ace</button>
+      </div>
+      <details>
+        <summary>Controls</summary>
+        <dl class="keys for-desktop">
+          <dt>W S / ↑ ↓</dt><dd>Pitch down, pitch up</dd>
+          <dt>A D / ← →</dt><dd>Roll</dd>
+          <dt>Q E</dt><dd>Rudder</dd>
+          <dt>Shift, Ctrl or Z</dt><dd>Throttle up, down. Afterburner above 85%</dd>
+          <dt>Space or left click</dt><dd>Cannon</dd>
+          <dt>F or right click</dt><dd>Launch missile when locked</dd>
+          <dt>R</dt><dd>Switch AIM-9X and AIM-120</dd>
+          <dt>T</dt><dd>Next target</dd>
+          <dt>X</dt><dd>Flares and chaff</dd>
+          <dt>B</dt><dd>Airbrake</dd>
+          <dt>C, P, M, N</dt><dd>Camera, pause, mouse flight, sound</dd>
+          <dt>Gamepad</dt><dd>Left stick flies, triggers set throttle, A gun, X missile, B flares, Y target</dd>
+        </dl>
+        <dl class="keys for-touch">
+          <dt>Left stick</dt><dd>Pull down to climb, push sideways to roll</dd>
+          <dt>Slider</dt><dd>Throttle. The top lights the afterburner</dd>
+          <dt>GUN</dt><dd>Hold when the cross meets the circle</dd>
+          <dt>MSL</dt><dd>Launch once the button turns red</dd>
+          <dt>FLARE</dt><dd>Hold when the missile warning sounds</dd>
+          <dt>LOCK</dt><dd>Next target</dd>
+        </dl>
+      </details>
+      <details>
+        <summary>Settings</summary>
+        <div class="settings"></div>
+      </details>
+      <footer>Best score <b id="best">0</b> <span id="version"></span></footer>
+    </main>
 
-      async function boot() {
-        if (!window.isSecureContext) {
-          throw new Error("WebGPU needs HTTPS or localhost.");
-        }
-        if (!("gpu" in navigator)) {
-          throw new Error("This browser does not support WebGPU.");
-        }
+    <section id="pause" class="screen scroll" aria-label="Paused">
+      <h2>Paused</h2>
+      <button class="primary" data-act="resume">Resume</button>
+      <div class="settings"></div>
+      <button data-act="menu">Leave mission</button>
+    </section>
 
-        // Generated by wasm-pack; see "Build for the browser" in README.md.
-        const engine = await import("./pkg/web_bindings.js").catch((cause) => {
-          throw new Error("The engine module is missing. Build it with wasm-pack.", { cause });
-        });
-        await engine.default();
+    <section id="over" class="screen scroll" aria-label="Mission over">
+      <h2>Shot down</h2>
+      <p class="score" id="result-score">0</p>
+      <p id="result-note"></p>
+      <p><b id="result-kills">0</b> kills, wave <b id="result-wave">1</b></p>
+      <button class="primary" data-act="play">Fly again</button>
+      <button data-act="menu">Main menu</button>
+    </section>
 
-        const adapter = await engine.probeWebGpu();
-        // Phase 2 starts the event loop on #viewport here.
-        report(`Engine ${engine.engineVersion()} ready on ${adapter}. Nothing is rendered yet.`);
-      }
+    <div id="loading" role="status">
+      <h1>AIR DOMINION</h1>
+      <div class="meter"><div id="progress"></div></div>
+      <p id="loading-text">Loading</p>
+      <noscript>AIR DOMINION needs JavaScript.</noscript>
+    </div>
 
-      boot().catch((error) => {
-        console.error(error);
-        report(error.message, "error");
-      });
-    </script>
+    <template id="settings-template">
+      <h3>Graphics</h3>
+      <div class="row">
+        <button data-setting="quality" data-value="auto" class="wide"><span class="auto-label">Auto</span></button>
+        <button data-setting="quality" data-value="low">Low</button>
+        <button data-setting="quality" data-value="medium">Med</button>
+        <button data-setting="quality" data-value="high">High</button>
+        <button data-setting="quality" data-value="ultra">Ultra</button>
+      </div>
+      <h3>Camera</h3>
+      <div class="row">
+        <button data-setting="camera" data-value="chase">Chase</button>
+        <button data-setting="camera" data-value="cockpit">Cockpit</button>
+        <button data-setting="camera" data-value="tactical">Tactical</button>
+      </div>
+      <h3>Sound</h3>
+      <div class="row">
+        <button data-setting="sound" data-value="on">On</button>
+        <button data-setting="sound" data-value="off">Off</button>
+      </div>
+      <h3>Invert pitch</h3>
+      <div class="row">
+        <button data-setting="invert" data-value="off">Off</button>
+        <button data-setting="invert" data-value="on">On</button>
+      </div>
+      <h3 class="for-desktop">Mouse flight</h3>
+      <div class="row for-desktop">
+        <button data-setting="mouse" data-value="off">Off</button>
+        <button data-setting="mouse" data-value="on">On</button>
+      </div>
+      <button data-act="fullscreen">Fullscreen</button>
+    </template>
+    <script type="module" src="build/app.js"></script>
   </body>
 </html>
