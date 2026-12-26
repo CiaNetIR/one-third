@@ -4,8 +4,10 @@
 //! [`Turbofan`], [`FuelTank`] and [`SystemHealth`] are implemented. Power buses,
 //! hydraulics and sensors are interfaces only.
 
+mod plume;
 mod turbofan;
 
+pub use plume::{Plume, fully_expanded_mach};
 pub use turbofan::{Turbofan, TurbofanSpec, thrust_to_weight};
 
 use std::fmt;
