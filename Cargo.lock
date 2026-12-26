@@ -903,6 +903,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ios-app"
+version = "0.3.0"
+dependencies = [
+ "audio",
+ "desktop-app",
+ "wgpu",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
