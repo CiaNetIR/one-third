@@ -66,7 +66,7 @@ jobs:
           "$RUNNER_TEMP/$BLENDER/blender" --background --factory-startup --python assets/scripts/generate_models.py
       - name: Check the models
         run: |
-          for name in player_jet bandit_jet missile missile_radar cockpit airbase hangar tower tank truck tree_oak tree_pine tree_shrub; do
+          for name in player_jet bandit_jet missile missile_radar cockpit airbase hangar tower tank truck airliner spacecraft space_station milad_tower azadi_tower tree_oak tree_pine tree_shrub; do
             test -s "assets/models/$name.gltf"
           done
           ls -l assets/models
@@ -119,7 +119,7 @@ jobs:
           otool -L "$app/AirDominion"
           plutil -p "$app/Info.plist"
           [ "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = ir.cianet.airdominion ]
-          [ "$(ls "$app"/assets/models/*.gltf | wc -l)" -eq 13 ]
+          [ "$(ls "$app"/assets/models/*.gltf | wc -l)" -eq 18 ]
           test -s "$app/AppIcon60x60@2x.png"
           test -s "$app/AppIcon60x60@3x.png"
       - name: Pack

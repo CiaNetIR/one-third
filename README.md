@@ -5,7 +5,7 @@
 
 [![Release](https://github.com/CiaNetIR/one-third/actions/workflows/release.yml/badge.svg)](https://github.com/CiaNetIR/one-third/actions/workflows/release.yml)
 
-AIR DOMINION is a combat flight simulator for Windows and Linux. You take off from an island airbase in a twin-engine fighter and fight waves of enemy jets with a cannon and guided missiles.
+AIR DOMINION is a flight game for Windows, Linux and iOS with a Persian interface. Fly a fighter, an airliner or a spaceplane over a map of Iran and up to a space station. Enemies exist in the combat mode only; every other flight is peaceful.
 
 The game is written in Rust and draws with `wgpu` on DirectX 12 or Vulkan. Blender scripts build every 3D model. An earlier, simpler client runs in the browser.
 
@@ -18,10 +18,13 @@ Get the newest build from [Releases](https://github.com/CiaNetIR/one-third/relea
 
 - **iPhone and iPad (beta):** the newest `v*-ios-beta*` prerelease under [Releases](https://github.com/CiaNetIR/one-third/releases) has an unsigned `.ipa` for iOS 16 or newer. Sign and install it with your own certificate, for example in Feather.
 
-On a computer, keep the `assets` folder next to the program. If the frame rate is low, reduce **3D resolution** in the menu. `air-dominion --help` lists the command line options.
+On a computer, keep the `assets` folder next to the program. If the frame rate is low, reduce **وضوح تصویر** (3D resolution) in the menu. `air-dominion --help` lists the command line options.
 
 ## Features
 
+- **Modes:** combat, open world, airliner and space mission.
+- **World:** a map of Iran, 328 km wide, from real elevation data, with the Alborz, Damavand, the Zagros, the Caspian Sea and the Persian Gulf, eight cities, Milad and Azadi towers, ten airports and the training island.
+- **Space:** the sky turns black and the Earth round on the way up, without a loading screen. Thrusters steer the spaceplane to the docking port.
 - **Flight:** six degrees of freedom at 120 Hz, with aerodynamics from F-16 wind-tunnel tables (NASA TP-1538), stall and wave drag, fly-by-wire limits, landing gear, flaps and wheel brakes.
 - **Combat:** a 20 mm cannon with a lead pipper, infrared and radar missiles with proportional navigation, seeker lock, flares and chaff, and a radar warning receiver.
 - **Opponents:** computer pilots fly the same physics as you do. Waves grow and the pilots get more skilled.
@@ -65,6 +68,8 @@ cargo run --release -p desktop-app
 ```
 
 The models are generated once, which takes a few minutes. They are not stored in Git.
+
+To put the program and its models into one file, run `air-dominion --pack <file>`.
 
 ### iOS app
 
@@ -117,7 +122,7 @@ cargo test --workspace --locked
 | [`crates/flight-model`](crates/flight-model) | Rigid body, aerodynamics, flight control laws, atmosphere |
 | [`crates/aircraft-systems`](crates/aircraft-systems) | Turbofan, fuel, system health and sensor interfaces |
 | [`crates/combat`](crates/combat) | Cannon, missiles, seekers, countermeasures, computer pilots |
-| [`crates/simulation`](crates/simulation) | Mission: aircraft, projectiles, terrain, waves, scoring |
+| [`crates/simulation`](crates/simulation) | Mission: aircraft, projectiles, Iran map, cities, space, waves, scoring |
 | [`crates/desktop-app`](crates/desktop-app) | Windows and Linux client: graphics, HUD, menus, sound output, input. Also the shared game with touch controls |
 | [`crates/ios-app`](crates/ios-app) | iOS app: C interface to the game, UIKit host, icon and build script |
 | [`crates/web-bindings`](crates/web-bindings) | WebAssembly interface and input mapping |
@@ -130,9 +135,11 @@ cargo test --workspace --locked
 
 ## 3D models and data
 
-Blender scripts in [`assets/scripts`](assets/scripts) model the aircraft, weapons, cockpit, airbase and trees, build their levels of detail and paint their textures, so the project contains no third-party art. The browser client uses its own lighter models in [`web/assets`](web/assets).
+Blender scripts in [`assets/scripts`](assets/scripts) model the aircraft, weapons, cockpit, airbase, space station, towers of Tehran and trees, build their levels of detail and paint their textures, so the project contains no third-party art. The browser client uses its own lighter models in [`web/assets`](web/assets).
 
-The aircraft is fictional. Its aerodynamics start from published wind-tunnel data for the F-16 and are adapted to a larger twin-engine fighter.
+The relief of Iran and the Earth comes from NOAA ETOPO; [`make_relief.py`](assets/scripts/make_relief.py) converts it. The text uses the [Vazirmatn](https://github.com/rastikerdar/vazirmatn) font under the SIL Open Font License.
+
+The aircraft are fictional. The fighter's aerodynamics start from published wind-tunnel data for the F-16 and are adapted to a larger twin-engine fighter.
 
 ## Contributing
 
