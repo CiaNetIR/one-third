@@ -1,8 +1,12 @@
 //! Aircraft systems: everything between the pilot's switches and the loads,
 //! sensor tracks and warnings the rest of the game consumes.
 //!
-//! Phase 1 fixes the interfaces. [`FuelTank`] and [`SystemHealth`] work today;
-//! engines, power buses and sensors are traits that Phase 4 implements.
+//! [`Turbofan`], [`FuelTank`] and [`SystemHealth`] are implemented. Power buses,
+//! hydraulics and sensors are interfaces only.
+
+mod turbofan;
+
+pub use turbofan::{Turbofan, TurbofanSpec, thrust_to_weight};
 
 use std::fmt;
 

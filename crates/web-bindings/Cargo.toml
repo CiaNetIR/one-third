@@ -12,9 +12,14 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+aircraft-systems.workspace = true
+audio.workspace = true
+combat.workspace = true
 console_error_panic_hook.workspace = true
 flight-model.workspace = true
 glam.workspace = true
+simulation.workspace = true
+ui.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 wgpu.workspace = true

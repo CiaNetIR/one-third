@@ -5,6 +5,9 @@
 # wasm-pack output
 /web/pkg/
 
+# Bundled client
+/web/build/
+
 # Node tooling
 node_modules/
 

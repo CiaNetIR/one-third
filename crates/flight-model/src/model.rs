@@ -25,7 +25,7 @@ pub trait AerodynamicsModel {
     fn loads(&self, context: &AeroContext<'_>) -> Wrench;
 }
 
-/// Placeholder that produces no aerodynamic load. Phase 3 replaces it.
+/// Model without aerodynamic load, for ballistic bodies and tests.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NullAerodynamics;
 

@@ -11,16 +11,20 @@
 //! * Attitude quaternions rotate **body vectors into the world frame**.
 //! * Simulation state is `f64`; only the renderer narrows to `f32`.
 
+mod aero;
 pub mod atmosphere;
 pub mod attitude;
 mod controls;
 mod error;
+mod fcs;
 mod forces;
 mod model;
 mod state;
 
+pub use aero::{Airframe, FighterAerodynamics};
 pub use controls::ControlInputs;
 pub use error::FlightModelError;
+pub use fcs::FlightControlSystem;
 pub use forces::{ForceAccumulator, Wrench};
 pub use model::{
     AeroContext, AerodynamicsModel, FlightModel, MassProperties, NullAerodynamics, RigidBodyModel,

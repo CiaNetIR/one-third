@@ -1,21 +1,22 @@
 //! Browser boundary for AIR DOMINION.
 //!
 //! This is the only crate that may touch `wasm-bindgen`, `winit` or a `wgpu`
-//! surface. Phase 1 exposes the engine version and a WebGPU probe to
-//! JavaScript, and provides the tested pieces that the Phase 2 event loop will
-//! use: [`FixedTimestep`], [`InputState`] and [`surface_configuration`].
+//! surface. [`Game`] runs the simulation for the web client, which draws the
+//! snapshots it returns.
 
 mod frame;
+mod game;
 mod input;
 mod surface;
 
 pub use frame::{FixedTimestep, FramePlan};
+pub use game::Game;
 pub use input::{InputState, PointerDelta};
 pub use surface::{SurfaceError, SurfaceSize, surface_configuration};
 
 use wasm_bindgen::prelude::*;
 
-/// Hooks the Phase 2 event loop calls on the game.
+/// Hooks for a native event loop. The web client uses [`Game`] instead.
 pub trait BrowserApp {
     /// Called when the canvas size changes, including the first layout.
     fn resized(&mut self, size: SurfaceSize);

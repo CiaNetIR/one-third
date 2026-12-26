@@ -1,7 +1,7 @@
 //! Interface state: what the HUD, displays and menus show.
 //!
 //! This crate converts simulation state into display values and owns the menu
-//! state machine. Drawing is left to a [`HudRenderer`], which Phase 6 adds.
+//! state machine. Drawing is left to a [`HudRenderer`].
 
 use std::fmt;
 

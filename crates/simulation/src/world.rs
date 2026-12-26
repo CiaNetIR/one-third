@@ -1,0 +1,905 @@
+use aircraft_systems::FuelSystem;
+use combat::{
+    GunSolution, LaunchContext, LockState, Missile, MissileOutcome, MissileSpec, PilotCommands,
+    Projectile, Rng, RotaryCannon, Situation, TargetTrack, Weapon, WeaponKind, decoy_probability,
+    gun_solution, segment_distance,
+};
+use flight_model::{ControlInputs, EntityId, FlightState, atmosphere, attitude};
+use glam::DVec3;
+
+use crate::{Jet, JetStatus, Team, terrain};
+
+const PLAYER: EntityId = EntityId(0);
+/// Hit sphere of an aircraft for gun rounds, in metres.
+const HULL_RADIUS: f64 = 7.0;
+/// Time a round exists, in seconds.
+const BULLET_LIFE: f64 = 2.6;
+/// Burn time of a countermeasure, in seconds.
+const FLARE_LIFE: f64 = 4.0;
+/// Pause between waves, in seconds.
+const INTERMISSION: f64 = 6.0;
+/// Share of missile damage that the player takes.
+const PLAYER_ARMOUR: f64 = 0.36;
+
+/// Bits of [`World::warnings`].
+pub mod warning {
+    /// Close to the stall.
+    pub const STALL: u32 = 1;
+    /// Terrain ahead.
+    pub const PULL_UP: u32 = 2;
+    /// Little fuel left.
+    pub const LOW_FUEL: u32 = 4;
+    /// Leaving the combat area.
+    pub const BOUNDARY: u32 = 8;
+}
+
+/// Player commands for one step.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PlayerInput {
+    /// Flight controls.
+    pub controls: ControlInputs,
+    /// Gun trigger, held.
+    pub fire_gun: bool,
+    /// Launch a missile, on the press.
+    pub fire_missile: bool,
+    /// Release countermeasures, held.
+    pub flares: bool,
+    /// Select the next target, on the press.
+    pub next_target: bool,
+    /// Switch between infrared and radar missiles, on the press.
+    pub switch_weapon: bool,
+}
+
+/// Mission progress.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Stage {
+    /// Bandits are in the air.
+    Fighting,
+    /// Waiting for the next wave; the value is the time left.
+    Intermission(f64),
+    /// The player was shot down or crashed; the value is the time since then.
+    GameOver(f64),
+}
+
+/// Radar warning receiver state, in rising urgency.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RadarWarning {
+    /// No emitters.
+    Quiet,
+    /// Bandits are searching.
+    Searched,
+    /// A bandit is locking the player.
+    Locked,
+    /// A missile is homing on the player.
+    Missile {
+        /// Direction to the missile in the world frame.
+        direction: DVec3,
+        /// Distance in metres.
+        range: f64,
+    },
+}
+
+/// Weapon responsible for a hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitKind {
+    /// Gun round.
+    Gun,
+    /// Missile blast.
+    Missile,
+    /// Terrain or water.
+    Ground,
+}
+
+/// Something that happened during a step and needs an effect or a sound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Event {
+    /// An aircraft was hit.
+    Hit {
+        /// Point of impact.
+        position: DVec3,
+        /// Aircraft that was hit.
+        victim: EntityId,
+        /// Aircraft that fired.
+        shooter: EntityId,
+        /// Weapon.
+        kind: HitKind,
+    },
+    /// A warhead or aircraft exploded.
+    Explosion {
+        /// Centre.
+        position: DVec3,
+        /// Velocity of the debris.
+        velocity: DVec3,
+        /// Relative size; 1 is a missile warhead.
+        size: f64,
+    },
+    /// A round or missile struck the surface.
+    Impact {
+        /// Point of impact.
+        position: DVec3,
+        /// Whether it struck water.
+        water: bool,
+    },
+    /// A missile left the rail.
+    Launch {
+        /// Launch position.
+        position: DVec3,
+        /// Aircraft that fired.
+        shooter: EntityId,
+        /// Whether it is a radar missile.
+        radar: bool,
+    },
+    /// A countermeasure was released.
+    Flare {
+        /// Release position.
+        position: DVec3,
+        /// Aircraft that released it.
+        owner: EntityId,
+    },
+    /// A countermeasure decoyed a missile.
+    Decoyed {
+        /// Position of the missile.
+        position: DVec3,
+        /// Aircraft that escaped.
+        target: EntityId,
+    },
+    /// An aircraft was shot down or crashed.
+    Kill {
+        /// Position of the victim.
+        position: DVec3,
+        /// Victim.
+        victim: EntityId,
+        /// Aircraft credited with the kill.
+        shooter: EntityId,
+        /// Cause.
+        kind: HitKind,
+    },
+    /// A new wave arrived.
+    Wave {
+        /// Wave number, starting at 1.
+        number: u32,
+    },
+}
+
+/// A gun round in flight.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bullet {
+    /// Ballistic state.
+    pub body: Projectile,
+    /// Aircraft that fired.
+    pub shooter: EntityId,
+    /// Side that fired.
+    pub team: Team,
+    /// Damage on impact.
+    pub damage: f64,
+    /// Seconds since it was fired.
+    pub age: f64,
+    /// Whether the round carries a tracer.
+    pub tracer: bool,
+}
+
+/// A burning countermeasure.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Flare {
+    /// Entity identifier, so that missiles can track it.
+    pub id: EntityId,
+    /// Ballistic state.
+    pub body: Projectile,
+    /// Seconds since release.
+    pub age: f64,
+}
+
+/// The complete simulated world.
+#[derive(Debug, Clone)]
+pub struct World {
+    jets: Vec<Jet>,
+    bullets: Vec<Bullet>,
+    missiles: Vec<(EntityId, Missile)>,
+    flares: Vec<Flare>,
+    events: Vec<Event>,
+    stage: Stage,
+    wave: u32,
+    score: u32,
+    kills: u32,
+    difficulty: f64,
+    autopilot: bool,
+    time: f64,
+    next_id: u32,
+    rounds_fired: u32,
+    rng: Rng,
+}
+
+impl World {
+    /// Starts a mission. `difficulty` runs from 0 (easy) to 1 (hard).
+    pub fn new(seed: u32, difficulty: f64) -> Self {
+        let difficulty = difficulty.clamp(0.0, 1.0);
+        let state = FlightState {
+            position: DVec3::new(-9_000.0, -2_000.0, -3_200.0),
+            velocity: DVec3::X * 250.0,
+            ..FlightState::default()
+        };
+        let mut world = Self {
+            jets: vec![Jet::new(PLAYER, Team::Blue, state, 0.9, seed)],
+            bullets: Vec::new(),
+            missiles: Vec::new(),
+            flares: Vec::new(),
+            events: Vec::new(),
+            stage: Stage::Fighting,
+            wave: 0,
+            score: 0,
+            kills: 0,
+            difficulty,
+            autopilot: false,
+            time: 0.0,
+            next_id: 1,
+            rounds_fired: 0,
+            rng: Rng::new(seed ^ 0xA5A5),
+        };
+        world.spawn_wave();
+        world
+    }
+
+    /// Hands the player's aircraft to a computer pilot, for the menu backdrop.
+    pub fn set_autopilot(&mut self, enabled: bool) {
+        self.autopilot = enabled;
+    }
+
+    /// The player's aircraft.
+    pub fn player(&self) -> &Jet {
+        &self.jets[0]
+    }
+
+    /// Every aircraft; the player is first.
+    pub fn jets(&self) -> &[Jet] {
+        &self.jets
+    }
+
+    /// Rounds in flight.
+    pub fn bullets(&self) -> &[Bullet] {
+        &self.bullets
+    }
+
+    /// Missiles in flight.
+    pub fn missiles(&self) -> &[(EntityId, Missile)] {
+        &self.missiles
+    }
+
+    /// Burning countermeasures.
+    pub fn flares(&self) -> &[Flare] {
+        &self.flares
+    }
+
+    /// Mission progress.
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    /// Current wave, starting at 1.
+    pub fn wave(&self) -> u32 {
+        self.wave
+    }
+
+    /// Score.
+    pub fn score(&self) -> u32 {
+        self.score
+    }
+
+    /// Bandits shot down.
+    pub fn kills(&self) -> u32 {
+        self.kills
+    }
+
+    /// Bandits that can still fight.
+    pub fn bandits_left(&self) -> usize {
+        self.jets[1..].iter().filter(|jet| jet.is_alive()).count()
+    }
+
+    /// Simulated time in seconds.
+    pub fn time(&self) -> f64 {
+        self.time
+    }
+
+    /// Takes the events raised since the last call.
+    pub fn drain_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Where the player must aim to hit the selected target with the gun.
+    pub fn gun_solution(&self) -> Option<GunSolution> {
+        let player = self.player();
+        let target = self.jet(player.target?)?;
+        let state = player.state();
+        let track = target.track();
+        if track.position.distance(state.position) > 2_600.0 {
+            return None;
+        }
+        gun_solution(state.position, state.velocity, &track, player.air.density)
+    }
+
+    /// Radar warning receiver of the player.
+    pub fn radar_warning(&self) -> RadarWarning {
+        let own = self.player().state().position;
+        let nearest = self
+            .missiles
+            .iter()
+            .filter(|(_, missile)| missile.target == Some(PLAYER))
+            .map(|(_, missile)| missile.body.position - own)
+            .min_by(|a, b| a.length().total_cmp(&b.length()));
+        if let Some(offset) = nearest {
+            return RadarWarning::Missile {
+                direction: offset.normalize_or_zero(),
+                range: offset.length(),
+            };
+        }
+        let bandits = || self.jets[1..].iter().filter(|jet| jet.is_alive());
+        if bandits().any(|jet| jet.lock.state() != LockState::Searching) {
+            RadarWarning::Locked
+        } else if bandits().next().is_some() {
+            RadarWarning::Searched
+        } else {
+            RadarWarning::Quiet
+        }
+    }
+
+    /// Active cockpit warnings as a set of [`warning`] bits.
+    pub fn warnings(&self) -> u32 {
+        let player = self.player();
+        if !player.is_alive() {
+            return 0;
+        }
+        let state = player.state();
+        let mut bits = 0;
+        if player.air.angle_of_attack > 0.40 && player.air.true_airspeed < 150.0 {
+            bits |= warning::STALL;
+        }
+        if clearance(state, 4.5) < 40.0 {
+            bits |= warning::PULL_UP;
+        }
+        if player.fuel.remaining() < 0.15 * player.fuel.capacity() {
+            bits |= warning::LOW_FUEL;
+        }
+        if state.position.truncate().length() > terrain::WORLD_RADIUS * 1.15 {
+            bits |= warning::BOUNDARY;
+        }
+        bits
+    }
+
+    /// Advances the world by one fixed step.
+    pub fn step(&mut self, input: &PlayerInput, dt: f64) {
+        self.time += dt;
+        self.select_target(input.next_target);
+        for index in 0..self.jets.len() {
+            self.fly(index, input, dt);
+        }
+        self.step_bullets(dt);
+        self.step_missiles(dt);
+        self.step_flares(dt);
+        self.step_stage(dt);
+        // Keep the player at index 0; drop wrecks.
+        let mut index = 0;
+        self.jets.retain(|jet| {
+            index += 1;
+            index == 1 || jet.status != JetStatus::Destroyed
+        });
+    }
+
+    fn jet(&self, id: EntityId) -> Option<&Jet> {
+        self.jets.iter().find(|jet| jet.id == id)
+    }
+
+    fn new_id(&mut self) -> EntityId {
+        self.next_id += 1;
+        EntityId(self.next_id)
+    }
+
+    fn track(&self, id: EntityId) -> Option<TargetTrack> {
+        if let Some(jet) = self.jet(id) {
+            return (jet.status != JetStatus::Destroyed).then(|| jet.track());
+        }
+        self.flares
+            .iter()
+            .find(|flare| flare.id == id)
+            .map(|flare| TargetTrack {
+                id,
+                position: flare.body.position,
+                velocity: flare.body.velocity,
+                age: 0.0,
+            })
+    }
+
+    /// Keeps a valid player target, or picks the next one on request.
+    fn select_target(&mut self, next: bool) {
+        let own = *self.jets[0].state();
+        let mut candidates: Vec<(f64, EntityId)> = self.jets[1..]
+            .iter()
+            .filter(|jet| jet.is_alive())
+            .map(|jet| {
+                let offset = jet.state().position - own.position;
+                let range = offset.length().max(1.0);
+                // Prefer what is in front, then what is close.
+                let angle = own.forward().dot(offset / range).clamp(-1.0, 1.0).acos();
+                (angle + range / 12_000.0, jet.id)
+            })
+            .collect();
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let current = self.jets[0]
+            .target
+            .filter(|id| candidates.iter().any(|(_, other)| other == id));
+        self.jets[0].target = if next && candidates.len() > 1 {
+            candidates
+                .iter()
+                .map(|(_, id)| *id)
+                .find(|id| Some(*id) != current)
+        } else {
+            current.or(candidates.first().map(|(_, id)| *id))
+        };
+    }
+
+    fn fly(&mut self, index: usize, input: &PlayerInput, dt: f64) {
+        match self.jets[index].status {
+            JetStatus::Destroyed => return,
+            JetStatus::Falling(time) => {
+                self.jets[index].step(dt);
+                let state = *self.jets[index].state();
+                let ground = terrain::surface(state.position.x, state.position.y);
+                if time <= dt || state.altitude() <= ground {
+                    self.explode(state.position, state.velocity * 0.4, 2.2);
+                    self.jets[index].status = JetStatus::Destroyed;
+                } else {
+                    self.jets[index].status = JetStatus::Falling(time - dt);
+                }
+                return;
+            }
+            JetStatus::Alive => {}
+        }
+
+        let commands = if index == 0 && !self.autopilot {
+            let jet = &mut self.jets[0];
+            if input.switch_weapon {
+                jet.selected = match jet.selected {
+                    WeaponKind::InfraredMissile => WeaponKind::RadarMissile,
+                    _ => WeaponKind::InfraredMissile,
+                };
+                jet.lock.reset();
+            }
+            PilotCommands {
+                controls: input.controls,
+                fire_gun: input.fire_gun,
+                fire_missile: input.fire_missile,
+                countermeasure: input.flares,
+            }
+        } else {
+            self.computer_commands(index, dt)
+        };
+
+        let target = self.jets[index]
+            .target
+            .and_then(|id| self.jet(id))
+            .filter(|jet| jet.is_alive())
+            .map(|jet| (jet.id, jet.state().position));
+        let jet = &mut self.jets[index];
+        jet.controls = commands.controls;
+        jet.step(dt);
+        jet.missile_cooldown -= dt;
+        jet.flare_cooldown -= dt;
+        let spec = jet.missile_spec();
+        let state = *jet.state();
+        if jet.missiles_left() > 0 {
+            jet.lock.update(&spec, &state, target, dt);
+        } else {
+            jet.lock.reset();
+        }
+
+        self.fire_gun(index, commands.fire_gun, dt);
+        if commands.fire_missile {
+            self.launch_missile(index);
+        }
+        if commands.countermeasure {
+            self.release_flares(index);
+        }
+
+        let ground = terrain::surface(state.position.x, state.position.y);
+        if state.altitude() <= ground + 1.5 {
+            let id = self.jets[index].id;
+            self.kill(index, id, HitKind::Ground);
+        }
+        if self.autopilot && index == 0 {
+            // The demonstration never ends.
+            let jet = &mut self.jets[0];
+            if jet.structure < 60.0 || jet.missiles_left() == 0 {
+                jet.service(100.0);
+            }
+        }
+    }
+
+    fn computer_commands(&mut self, index: usize, dt: f64) -> PilotCommands {
+        let own = *self.jets[index].state();
+        let team = self.jets[index].team;
+        let id = self.jets[index].id;
+        let opponent = self
+            .jets
+            .iter()
+            .filter(|jet| jet.team != team && jet.is_alive())
+            .min_by(|a, b| {
+                let range = |jet: &Jet| jet.state().position.distance_squared(own.position);
+                range(a).total_cmp(&range(b))
+            });
+        let nose = opponent.map_or(DVec3::X, |jet| jet.state().forward());
+        let opponent = opponent.map(Jet::track);
+        let threat = self
+            .missiles
+            .iter()
+            .filter(|(_, missile)| missile.target == Some(id))
+            .min_by(|(_, a), (_, b)| {
+                let range = |m: &Missile| m.body.position.distance_squared(own.position);
+                range(a).total_cmp(&range(b))
+            })
+            .map(|(missile_id, missile)| TargetTrack {
+                id: *missile_id,
+                position: missile.body.position,
+                velocity: missile.body.velocity,
+                age: 0.0,
+            });
+        // Two bandits press the attack at a time; the others hold off.
+        let rank = self.jets[1..]
+            .iter()
+            .filter(|jet| jet.is_alive())
+            .position(|jet| jet.id == id);
+        let incoming = self
+            .missiles
+            .iter()
+            .filter(|(_, missile)| missile.target == Some(PLAYER))
+            .count();
+        let jet = &mut self.jets[index];
+        jet.target = opponent.map(|track| track.id);
+        let mut commands = jet.pilot.decide(
+            &Situation {
+                own: &own,
+                air: &jet.air,
+                opponent: opponent.as_ref(),
+                opponent_nose: nose,
+                threat: threat.as_ref(),
+                clearance: clearance(&own, 7.0),
+                aggressive: team == Team::Blue || rank.is_none_or(|rank| rank < 2),
+                missile_locked: jet.lock.locked().is_some(),
+            },
+            dt,
+        );
+        if team == Team::Red && incoming >= 1 {
+            commands.fire_missile = false;
+        }
+        commands
+    }
+
+    fn fire_gun(&mut self, index: usize, trigger: bool, dt: f64) {
+        let state = *self.jets[index].state();
+        let jet = &mut self.jets[index];
+        jet.gun.set_trigger(trigger);
+        jet.gun.update(dt);
+        let (id, team) = (jet.id, jet.team);
+        let context = LaunchContext {
+            shooter: id,
+            state: &state,
+            target: None,
+            master_arm: trigger,
+        };
+        while let Ok(shot) = jet.gun.fire(&context) {
+            self.rounds_fired = self.rounds_fired.wrapping_add(1);
+            self.bullets.push(Bullet {
+                body: shot.projectile,
+                shooter: id,
+                team,
+                damage: shot.weapon.damage,
+                age: 0.0,
+                tracer: self.rounds_fired % 3 == 0,
+            });
+        }
+    }
+
+    fn launch_missile(&mut self, index: usize) {
+        let jet = &mut self.jets[index];
+        let Some(target) = jet.lock.locked() else {
+            return;
+        };
+        if jet.missile_cooldown > 0.0 {
+            return;
+        }
+        let spec: MissileSpec = jet.missile_spec();
+        let Some(station) = jet.take_missile() else {
+            return;
+        };
+        jet.missile_cooldown = 0.8;
+        let missile = Missile::launch(spec, jet.id, jet.state(), station, Some(target));
+        self.events.push(Event::Launch {
+            position: missile.body.position,
+            shooter: missile.shooter,
+            radar: spec.kind == WeaponKind::RadarMissile,
+        });
+        let id = self.new_id();
+        self.missiles.push((id, missile));
+    }
+
+    fn release_flares(&mut self, index: usize) {
+        let jet = &mut self.jets[index];
+        if jet.flare_cooldown > 0.0 || jet.flares == 0 {
+            return;
+        }
+        jet.flare_cooldown = 0.16;
+        jet.flares -= 1;
+        let state = *jet.state();
+        let (owner, reheat) = (jet.id, jet.engine.reheat());
+        let side = if jet.flares % 2 == 0 { 1.0 } else { -1.0 };
+        let position = state.position + state.attitude * DVec3::new(-6.0, side * 1.2, 0.8);
+        let kick = DVec3::new(-22.0, side * 26.0, 30.0) * self.rng.range(0.8, 1.2);
+        let id = self.new_id();
+        self.flares.push(Flare {
+            id,
+            body: Projectile {
+                position,
+                velocity: state.velocity + state.attitude * kick,
+                drag_factor: 0.011,
+            },
+            age: 0.0,
+        });
+        self.events.push(Event::Flare { position, owner });
+
+        // Each release gives every inbound missile one chance to be fooled.
+        for (_, missile) in &mut self.missiles {
+            if missile.target != Some(owner) {
+                continue;
+            }
+            let offset = missile.body.position - state.position;
+            let range = offset.length();
+            let aspect = state.forward().dot(offset.normalize_or_zero());
+            if self
+                .rng
+                .chance(decoy_probability(&missile.spec, range, aspect, reheat))
+            {
+                missile.target = Some(id);
+                self.events.push(Event::Decoyed {
+                    position: missile.body.position,
+                    target: owner,
+                });
+            }
+        }
+    }
+
+    fn step_bullets(&mut self, dt: f64) {
+        let mut hits = Vec::new();
+        let (jets, events) = (&self.jets, &mut self.events);
+        self.bullets.retain_mut(|bullet| {
+            bullet.age += dt;
+            if bullet.age > BULLET_LIFE {
+                return false;
+            }
+            let before = bullet.body.position;
+            let density = atmosphere::sample(-before.z).density;
+            bullet.body.step(density, dt);
+            let after = bullet.body.position;
+            for (index, jet) in jets.iter().enumerate() {
+                if jet.team == bullet.team || !jet.is_alive() {
+                    continue;
+                }
+                // Compare in the target's frame, because both move in this step.
+                let end = after - jet.state().velocity * dt;
+                let centre = jet.previous.position;
+                if segment_distance(before, end, centre) < HULL_RADIUS {
+                    hits.push((index, *bullet));
+                    return false;
+                }
+            }
+            let ground = terrain::height(after.x, after.y);
+            if -after.z <= ground.max(0.0) {
+                if bullet.tracer {
+                    events.push(Event::Impact {
+                        position: DVec3::new(after.x, after.y, -ground.max(0.0)),
+                        water: ground < 0.0,
+                    });
+                }
+                return false;
+            }
+            true
+        });
+        for (index, bullet) in hits {
+            let jet = &self.jets[index];
+            // Place the spark on the hull instead of the hit sphere.
+            let local =
+                jet.state().attitude.conjugate() * (bullet.body.position - jet.state().position);
+            let local = DVec3::new(
+                local.x.clamp(-7.0, 7.0),
+                local.y.clamp(-2.5, 2.5),
+                local.z.clamp(-0.8, 0.8),
+            );
+            let position = jet.state().position + jet.state().attitude * local;
+            self.strike(index, position, bullet.damage, bullet.shooter, HitKind::Gun);
+        }
+    }
+
+    fn step_missiles(&mut self, dt: f64) {
+        let mut missiles = std::mem::take(&mut self.missiles);
+        missiles.retain_mut(|(_, missile)| {
+            let track = missile.target.and_then(|id| self.track(id));
+            if track.is_none() {
+                missile.target = None;
+            }
+            let outcome = missile.step(track.as_ref(), dt);
+            let position = missile.body.position;
+            let ground = terrain::height(position.x, position.y);
+            if -position.z <= ground.max(0.0) {
+                self.events.push(Event::Impact {
+                    position,
+                    water: ground < 0.0,
+                });
+                self.explode(position, DVec3::ZERO, 0.8);
+                return false;
+            }
+            match outcome {
+                MissileOutcome::Flying => true,
+                MissileOutcome::Expired => {
+                    self.explode(position, missile.body.velocity * 0.1, 0.4);
+                    false
+                }
+                MissileOutcome::Detonated => {
+                    let drift = track.map_or(DVec3::ZERO, |track| track.velocity * 0.7);
+                    self.explode(position, drift, 1.0);
+                    self.blast(missile, position);
+                    false
+                }
+            }
+        });
+        // Nothing launches while missiles move, so no entry can be lost here.
+        self.missiles = missiles;
+    }
+
+    fn blast(&mut self, missile: &Missile, position: DVec3) {
+        for index in 0..self.jets.len() {
+            let jet = &self.jets[index];
+            let range = jet.state().position.distance(position);
+            if !jet.is_alive() || jet.id == missile.shooter || range > 28.0 {
+                continue;
+            }
+            let armour = if index == 0 { PLAYER_ARMOUR } else { 1.0 };
+            let amount = missile.spec.damage * (1.0 - range / 45.0) * armour;
+            self.strike(index, position, amount, missile.shooter, HitKind::Missile);
+        }
+    }
+
+    fn strike(
+        &mut self,
+        index: usize,
+        position: DVec3,
+        amount: f64,
+        shooter: EntityId,
+        kind: HitKind,
+    ) {
+        self.events.push(Event::Hit {
+            position,
+            victim: self.jets[index].id,
+            shooter,
+            kind,
+        });
+        if self.autopilot && index == 0 {
+            return;
+        }
+        if self.jets[index].hit(position, amount) {
+            self.kill(index, shooter, kind);
+        }
+    }
+
+    fn kill(&mut self, index: usize, shooter: EntityId, kind: HitKind) {
+        let state = *self.jets[index].state();
+        self.events.push(Event::Kill {
+            position: state.position,
+            victim: self.jets[index].id,
+            shooter,
+            kind,
+        });
+        // Gunned aircraft burn and fall; warheads and the ground end it at once.
+        let falls = kind == HitKind::Gun && index != 0 && self.rng.chance(0.7);
+        self.jets[index].structure = 0.0;
+        self.jets[index].status = if falls {
+            self.explode(state.position, state.velocity * 0.9, 0.7);
+            JetStatus::Falling(self.rng.range(2.5, 6.0))
+        } else {
+            self.explode(state.position, state.velocity * 0.55, 2.4);
+            JetStatus::Destroyed
+        };
+        if index == 0 {
+            self.stage = Stage::GameOver(0.0);
+        } else if self.jets[index].team == Team::Red {
+            self.kills += 1;
+            let base = match kind {
+                HitKind::Gun => 250,
+                HitKind::Missile => 150,
+                HitKind::Ground => 100,
+            };
+            self.score += base * self.wave.max(1);
+        }
+    }
+
+    fn explode(&mut self, position: DVec3, velocity: DVec3, size: f64) {
+        self.events.push(Event::Explosion {
+            position,
+            velocity,
+            size,
+        });
+    }
+
+    fn step_flares(&mut self, dt: f64) {
+        self.flares.retain_mut(|flare| {
+            flare.age += dt;
+            let density = atmosphere::sample(-flare.body.position.z).density;
+            flare.body.step(density, dt);
+            let position = flare.body.position;
+            flare.age < FLARE_LIFE && -position.z > terrain::surface(position.x, position.y)
+        });
+    }
+
+    fn step_stage(&mut self, dt: f64) {
+        self.stage = match self.stage {
+            Stage::Fighting if self.bandits_left() == 0 => {
+                self.score += 100 * self.wave;
+                Stage::Intermission(INTERMISSION)
+            }
+            Stage::Fighting => Stage::Fighting,
+            Stage::Intermission(left) if left <= dt => {
+                self.spawn_wave();
+                Stage::Fighting
+            }
+            Stage::Intermission(left) => Stage::Intermission(left - dt),
+            Stage::GameOver(since) => Stage::GameOver(since + dt),
+        };
+    }
+
+    fn spawn_wave(&mut self) {
+        self.wave += 1;
+        if self.wave > 1 {
+            self.jets[0].service(45.0);
+        }
+        let own = *self.jets[0].state();
+        let count = (self.wave + 2).min(5);
+        let skill = (0.2 + 0.45 * self.difficulty + 0.07 * f64::from(self.wave)).min(1.0);
+        // Arrive ahead of the player, but inside the map.
+        let ahead = DVec3::new(own.forward().x, own.forward().y, 0.0).normalize_or(DVec3::X);
+        let outside = own.position.truncate().length() > terrain::WORLD_RADIUS * 0.6;
+        let axis = if outside {
+            -DVec3::new(own.position.x, own.position.y, 0.0).normalize_or(DVec3::X)
+        } else {
+            ahead
+        };
+        let axis = DVec3::Z.cross(axis) * self.rng.range(-0.35, 0.35) + axis;
+        let axis = axis.normalize_or(DVec3::X);
+        let side = DVec3::Z.cross(axis);
+        for slot in 0..count {
+            let offset = f64::from(slot) - f64::from(count - 1) / 2.0;
+            let mut position =
+                own.position + axis * (7_500.0 + 420.0 * offset.abs()) + side * offset * 650.0;
+            let floor = terrain::surface(position.x, position.y) + 900.0;
+            position.z = -(own.altitude() + self.rng.range(-300.0, 700.0)).max(floor);
+            let heading = (-axis.y).atan2(-axis.x);
+            let state = FlightState {
+                position,
+                velocity: -axis * 235.0,
+                attitude: attitude::from_heading_pitch_roll(heading, 0.0, 0.0),
+                ..FlightState::default()
+            };
+            let id = self.new_id();
+            let seed = (self.rng.uniform() * 1e9) as u32;
+            self.jets.push(Jet::new(id, Team::Red, state, skill, seed));
+        }
+        self.events.push(Event::Wave { number: self.wave });
+    }
+
+    /// Muzzle speed of the gun, exposed for display code.
+    pub const MUZZLE_SPEED: f64 = RotaryCannon::MUZZLE_SPEED;
+}
+
+/// Lowest height above the surface along the current velocity vector.
+fn clearance(state: &FlightState, horizon: f64) -> f64 {
+    (0..=8)
+        .map(|i| {
+            let p = state.position + state.velocity * horizon * f64::from(i) / 8.0;
+            -p.z - terrain::surface(p.x, p.y)
+        })
+        .fold(f64::INFINITY, f64::min)
+}

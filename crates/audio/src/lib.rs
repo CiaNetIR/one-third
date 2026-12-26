@@ -1,7 +1,8 @@
 //! Audio interface: what should be heard, independent of how it is played.
 //!
 //! The simulation emits [`SoundEvent`]s and continuous parameters. An
-//! [`AudioEngine`] renders them. Phase 7 adds the Web Audio implementation.
+//! [`AudioEngine`] renders them. The web client plays sound with
+//! Web Audio in `web/js/audio.js`.
 //! Positions and velocities use the NED world frame.
 
 use std::fmt;
@@ -144,6 +145,42 @@ pub struct EngineSound {
     pub dynamic_pressure: f64,
 }
 
+/// Synthesis parameters for the engine and airflow, derived from [`EngineSound`].
+///
+/// The browser feeds these straight into its oscillators, filters and gains.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct EngineMix {
+    /// Fundamental of the turbine whine in hertz.
+    pub whine_frequency: f64,
+    /// Level of the turbine whine in `0..=1`.
+    pub whine_gain: f64,
+    /// Cut-off of the exhaust roar low-pass filter in hertz.
+    pub roar_cutoff: f64,
+    /// Level of the exhaust roar in `0..=1`.
+    pub roar_gain: f64,
+    /// Level of the afterburner rumble in `0..=1`.
+    pub rumble_gain: f64,
+    /// Level of the wind noise in `0..=1`.
+    pub wind_gain: f64,
+}
+
+impl EngineMix {
+    /// Computes the mix. Inputs outside their range are clamped.
+    pub fn new(engine: &EngineSound) -> Self {
+        let spool = engine.spool.clamp(0.0, 1.0);
+        let reheat = if engine.afterburner { 1.0 } else { 0.0 };
+        let wind = (engine.dynamic_pressure.max(0.0) / 60_000.0).min(1.0);
+        Self {
+            whine_frequency: 420.0 + 1_900.0 * spool.powf(1.3),
+            whine_gain: 0.10 + 0.22 * spool,
+            roar_cutoff: 160.0 + 620.0 * spool + 500.0 * reheat,
+            roar_gain: 0.12 + 0.48 * spool * spool,
+            rumble_gain: 0.75 * reheat,
+            wind_gain: wind.sqrt() * 0.5,
+        }
+    }
+}
+
 /// An audio backend.
 pub trait AudioEngine {
     /// Starts output. Call this from a user-gesture handler in browsers.
@@ -195,6 +232,23 @@ impl AudioEngine for NullAudioEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_mix_follows_spool_and_afterburner() {
+        let mix = |spool, afterburner| {
+            EngineMix::new(&EngineSound {
+                spool,
+                afterburner,
+                dynamic_pressure: 20_000.0,
+            })
+        };
+        let (idle, military, reheat) = (mix(0.1, false), mix(1.0, false), mix(1.0, true));
+        assert!(military.whine_frequency > 2.0 * idle.whine_frequency);
+        assert!(military.roar_gain > idle.roar_gain);
+        assert_eq!(military.rumble_gain, 0.0);
+        assert!(reheat.rumble_gain > 0.5 && reheat.roar_cutoff > military.roar_cutoff);
+        assert_eq!(mix(f64::INFINITY, false), military);
+    }
 
     fn emitter(distance: f64, speed: f64) -> Emitter {
         Emitter {

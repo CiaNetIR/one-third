@@ -1,0 +1,326 @@
+use aircraft_systems::{FuelSystem, FuelTank, Powerplant, SystemId, Turbofan, TurbofanSpec};
+use combat::{
+    DamageModel, DamageZone, FighterPilot, Hit, LockComputer, MissileSpec, RotaryCannon,
+    TargetTrack, WeaponKind, ZoneDamageModel,
+};
+use flight_model::{
+    AeroContext, AerodynamicsModel, AirData, Airframe, ControlInputs, EntityId,
+    FighterAerodynamics, FlightControlSystem, FlightModel, FlightState, ForceAccumulator,
+    RigidBodyModel, STANDARD_GRAVITY,
+};
+use glam::DVec3;
+
+/// Structural hit points of an undamaged aircraft.
+pub const STRUCTURE: f64 = 100.0;
+
+/// Which side an aircraft fights on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Team {
+    /// The player.
+    Blue,
+    /// The computer-controlled bandits.
+    Red,
+}
+
+/// Life cycle of an aircraft.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum JetStatus {
+    /// Flying and fighting.
+    Alive,
+    /// Shot down and burning; the value is the time until it breaks up.
+    Falling(f64),
+    /// Gone.
+    Destroyed,
+}
+
+/// One aircraft with its systems and weapons.
+#[derive(Debug, Clone)]
+pub struct Jet {
+    /// Entity identifier.
+    pub id: EntityId,
+    /// Side.
+    pub team: Team,
+    /// Life cycle.
+    pub status: JetStatus,
+    /// State before the latest step, for render interpolation.
+    pub previous: FlightState,
+    /// Air data from the latest step.
+    pub air: AirData,
+    /// Normal load factor in g.
+    pub load_factor: f64,
+    /// Pilot commands from the latest step.
+    pub controls: ControlInputs,
+    /// Propulsion.
+    pub engine: Turbofan,
+    /// Internal fuel.
+    pub fuel: FuelTank,
+    /// Rotary cannon.
+    pub gun: RotaryCannon,
+    /// Infrared missiles left.
+    pub infrared: u32,
+    /// Radar missiles left.
+    pub radar: u32,
+    /// Selected missile type.
+    pub selected: WeaponKind,
+    /// Missile lock.
+    pub lock: LockComputer,
+    /// Selected target.
+    pub target: Option<EntityId>,
+    /// Countermeasures left.
+    pub flares: u32,
+    /// Computer pilot.
+    pub pilot: FighterPilot,
+    /// Structural hit points left.
+    pub structure: f64,
+    /// Time until the next missile may leave the rail.
+    pub missile_cooldown: f64,
+    /// Time until the next countermeasure may be released.
+    pub flare_cooldown: f64,
+    pub(crate) damage: ZoneDamageModel,
+    body: RigidBodyModel,
+    airframe: Airframe,
+    aerodynamics: FighterAerodynamics,
+    flight_controls: FlightControlSystem,
+    actuators: f64,
+}
+
+/// Loadout of a new aircraft.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Loadout {
+    /// Gun rounds.
+    pub rounds: u32,
+    /// Damage per round.
+    pub round_damage: f64,
+    /// Infrared missiles.
+    pub infrared: u32,
+    /// Radar missiles.
+    pub radar: u32,
+    /// Countermeasures.
+    pub flares: u32,
+}
+
+impl Loadout {
+    /// Loadout of the player.
+    pub const PLAYER: Self = Self {
+        rounds: 900,
+        round_damage: 9.0,
+        infrared: 4,
+        radar: 4,
+        flares: 40,
+    };
+
+    /// Loadout of a bandit.
+    pub const BANDIT: Self = Self {
+        rounds: 500,
+        round_damage: 3.2,
+        infrared: 2,
+        radar: 0,
+        flares: 6,
+    };
+}
+
+impl Jet {
+    /// Creates a flying aircraft.
+    pub fn new(id: EntityId, team: Team, state: FlightState, skill: f64, seed: u32) -> Self {
+        let (airframe, engine, capacity, loadout) = match team {
+            Team::Blue => (
+                Airframe::MULTIROLE,
+                TurbofanSpec::MULTIROLE,
+                8_200.0,
+                Loadout::PLAYER,
+            ),
+            Team::Red => (
+                Airframe::INTERCEPTOR,
+                TurbofanSpec::INTERCEPTOR,
+                7_000.0,
+                Loadout::BANDIT,
+            ),
+        };
+        let fuel = FuelTank::full(capacity).expect("capacity is a positive constant");
+        let mass = airframe
+            .mass_properties(capacity)
+            .expect("airframe constants are valid");
+        Self {
+            id,
+            team,
+            status: JetStatus::Alive,
+            previous: state,
+            air: state.air_data(DVec3::ZERO),
+            load_factor: 1.0,
+            controls: ControlInputs::default(),
+            engine: Turbofan::running(engine, 0.8),
+            fuel,
+            gun: RotaryCannon::new(loadout.rounds, loadout.round_damage, seed),
+            infrared: loadout.infrared,
+            radar: loadout.radar,
+            selected: WeaponKind::InfraredMissile,
+            lock: LockComputer::default(),
+            target: None,
+            flares: loadout.flares,
+            pilot: FighterPilot::new(skill, seed ^ 0x55),
+            structure: STRUCTURE,
+            missile_cooldown: 0.0,
+            flare_cooldown: 0.0,
+            damage: damage_model(STRUCTURE),
+            body: RigidBodyModel::new(state, mass).expect("spawn states are finite"),
+            airframe,
+            aerodynamics: FighterAerodynamics::new(airframe),
+            flight_controls: FlightControlSystem::new(airframe),
+            actuators: 1.0,
+        }
+    }
+
+    /// Current rigid-body state.
+    pub fn state(&self) -> &FlightState {
+        self.body.state()
+    }
+
+    /// Whether the aircraft can fight.
+    pub fn is_alive(&self) -> bool {
+        self.status == JetStatus::Alive
+    }
+
+    /// Perfect track of this aircraft for weapons.
+    pub fn track(&self) -> TargetTrack {
+        TargetTrack {
+            id: self.id,
+            position: self.state().position,
+            velocity: self.state().velocity,
+            age: 0.0,
+        }
+    }
+
+    /// Data of the selected missile type.
+    pub fn missile_spec(&self) -> MissileSpec {
+        match self.selected {
+            WeaponKind::RadarMissile => MissileSpec::RADAR,
+            _ => MissileSpec::INFRARED,
+        }
+    }
+
+    /// Missiles left of the selected type.
+    pub fn missiles_left(&self) -> u32 {
+        match self.selected {
+            WeaponKind::RadarMissile => self.radar,
+            _ => self.infrared,
+        }
+    }
+
+    /// Removes one missile and returns the station it hung on (body frame).
+    pub fn take_missile(&mut self) -> Option<DVec3> {
+        let (count, inboard) = match self.selected {
+            WeaponKind::RadarMissile => (&mut self.radar, true),
+            _ => (&mut self.infrared, false),
+        };
+        *count = count.checked_sub(1)?;
+        let side = if *count % 2 == 1 { 1.0 } else { -1.0 };
+        let span = if inboard { 3.0 } else { 4.7 };
+        Some(DVec3::new(-1.0, side * span, 0.7))
+    }
+
+    /// Applies a hit and returns whether it was fatal.
+    pub fn hit(&mut self, position: DVec3, amount: f64) -> bool {
+        if !self.is_alive() {
+            return false;
+        }
+        let state = *self.state();
+        let report = self.damage.apply(&Hit {
+            position_body: state.attitude.conjugate() * (position - state.position),
+            damage: amount,
+        });
+        self.structure = report.structure_remaining;
+        self.aerodynamics.integrity = self.structure / STRUCTURE;
+        match report.system {
+            Some(SystemId::Powerplant) => self.engine.health.damage(amount / 260.0),
+            Some(SystemId::Hydraulics) => {
+                self.actuators = (self.actuators - amount / 300.0).max(0.45);
+            }
+            Some(SystemId::Fuel) => {
+                // The rate is finite and positive, so this cannot fail.
+                let _ = self.fuel.set_leak_rate(amount * 0.05);
+            }
+            _ => {}
+        }
+        report.destroyed
+    }
+
+    /// Repairs, refuels and rearms between waves.
+    pub fn service(&mut self, repair: f64) {
+        self.structure = (self.structure + repair).min(STRUCTURE);
+        self.damage = damage_model(self.structure);
+        self.aerodynamics.integrity = self.structure / STRUCTURE;
+        self.engine.health = Default::default();
+        self.actuators = 1.0;
+        let capacity = self.fuel.capacity();
+        self.fuel = FuelTank::full(capacity).expect("capacity was validated");
+        self.gun.reload(600, Loadout::PLAYER.rounds);
+        self.infrared = Loadout::PLAYER.infrared;
+        self.radar = Loadout::PLAYER.radar;
+        self.flares = Loadout::PLAYER.flares;
+    }
+
+    /// Advances systems and flight physics by `dt` seconds.
+    pub fn step(&mut self, dt: f64) {
+        self.previous = *self.state();
+        let state = self.previous;
+        let falling = matches!(self.status, JetStatus::Falling(_));
+        let controls = self.controls.sanitized();
+        self.air = state.air_data(DVec3::ZERO);
+
+        let burning = self.fuel.remaining() > 0.0 && !falling;
+        // All inputs below are finite, so the systems cannot reject them.
+        let _ = self
+            .engine
+            .update(controls.throttle, &self.air, burning, dt);
+        let _ = self.fuel.draw(self.engine.state().fuel_flow * dt);
+        let _ = self.fuel.update(dt);
+        if let Ok(mass) = self.airframe.mass_properties(self.fuel.remaining()) {
+            self.body.set_mass_properties(mass);
+        }
+        let mass = self.body.mass_properties().mass();
+
+        let mut loads = ForceAccumulator::new();
+        loads.add_force(DVec3::X * self.engine.state().thrust);
+        let surfaces = if falling {
+            // Shot-away surfaces: an uncontrolled, rolling descent.
+            ControlInputs {
+                roll: 0.35,
+                pitch: -0.05,
+                airbrake: 1.0,
+                ..ControlInputs::default()
+            }
+        } else {
+            let healthy = self.actuators;
+            self.flight_controls
+                .surfaces(&controls, &state, &self.air, mass, healthy)
+        };
+        let aerodynamic = self.aerodynamics.loads(&AeroContext {
+            state: &state,
+            air: &self.air,
+            controls: &surfaces,
+        });
+        self.load_factor = -aerodynamic.force.z / (mass * STANDARD_GRAVITY);
+        loads.add_wrench(aerodynamic);
+        if self.body.step(&loads, dt).is_err() {
+            // A diverged state would poison the world; remove the aircraft.
+            self.status = JetStatus::Destroyed;
+        }
+    }
+}
+
+fn damage_model(structure: f64) -> ZoneDamageModel {
+    let zone = |system, x: f64, radius| DamageZone {
+        system,
+        center: DVec3::X * x,
+        radius,
+    };
+    ZoneDamageModel::new(
+        structure,
+        vec![
+            zone(SystemId::Powerplant, -6.5, 3.0),
+            zone(SystemId::Fuel, -1.0, 2.2),
+            zone(SystemId::Hydraulics, 2.5, 1.6),
+            zone(SystemId::Avionics, 5.5, 1.6),
+        ],
+    )
+}

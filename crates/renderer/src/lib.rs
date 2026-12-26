@@ -2,7 +2,7 @@
 //!
 //! The game builds a [`FramePacket`] each frame and hands it to a
 //! [`Renderer`]. No GPU type appears here, so scene code can be tested without
-//! an adapter. Phase 2 adds the `wgpu` implementation.
+//! an adapter. The web client draws with Three.js instead.
 //!
 //! Render space is right-handed and Y-up: `+X` east, `+Y` up, `-Z` north. Use
 //! [`world_to_render`] and [`attitude_to_render`] to cross over from NED.

@@ -1,0 +1,14 @@
+//! Game world for AIR DOMINION.
+//!
+//! This crate wires the flight, systems and combat crates into one mission. It
+//! has no platform dependencies: [`World::step`] advances everything by one
+//! fixed step, and the browser reads the public state and [`Event`]s to draw
+//! and play what happened.
+
+pub mod terrain;
+
+mod jet;
+mod world;
+
+pub use jet::{Jet, JetStatus, Loadout, STRUCTURE, Team};
+pub use world::{Bullet, Event, Flare, HitKind, PlayerInput, RadarWarning, Stage, World, warning};

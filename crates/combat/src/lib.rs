@@ -1,8 +1,21 @@
 //! Combat rules: weapons, ballistics, guidance, tracking and damage.
 //!
-//! Phase 1 provides the interfaces plus three small reference pieces:
-//! [`Projectile`], [`ProportionalNavigation`] and [`ZoneDamageModel`]. Phase 5
-//! adds the weapon and AI implementations that use them.
+//! [`RotaryCannon`] and [`Missile`] are the weapons, [`LockComputer`] runs the
+//! seeker lock, [`gun_solution`] drives the lead pipper and [`FighterPilot`]
+//! flies the bandits.
+
+mod gun;
+mod missile;
+mod pilot;
+mod rng;
+
+pub use gun::{GunSolution, RotaryCannon, gun_solution};
+pub use missile::{
+    LockComputer, LockState, Missile, MissileOutcome, MissileSpec, decoy_probability,
+    segment_distance,
+};
+pub use pilot::{FighterPilot, Manoeuvre, PilotCommands, Situation, steer};
+pub use rng::Rng;
 
 use std::fmt;
 

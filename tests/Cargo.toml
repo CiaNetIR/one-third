@@ -19,6 +19,14 @@ path = "flight_model_tests.rs"
 name = "cross_crate_tests"
 path = "cross_crate_tests.rs"
 
+[[test]]
+name = "aerodynamics_tests"
+path = "aerodynamics_tests.rs"
+
+[[test]]
+name = "mission_tests"
+path = "mission_tests.rs"
+
 [dependencies]
 flight-model.workspace = true
 glam.workspace = true
@@ -27,6 +35,7 @@ glam.workspace = true
 aircraft-systems.workspace = true
 combat.workspace = true
 renderer.workspace = true
+simulation.workspace = true
 ui.workspace = true
 
 [lints]

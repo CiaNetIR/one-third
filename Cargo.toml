@@ -4,6 +4,7 @@ members = [
     "crates/flight-model",
     "crates/aircraft-systems",
     "crates/combat",
+    "crates/simulation",
     "crates/renderer",
     "crates/audio",
     "crates/ui",
@@ -12,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -22,9 +23,11 @@ publish = false
 [workspace.dependencies]
 # Internal crates
 flight-model = { path = "crates/flight-model" }
+audio = { path = "crates/audio" }
 aircraft-systems = { path = "crates/aircraft-systems" }
 combat = { path = "crates/combat" }
 renderer = { path = "crates/renderer" }
+simulation = { path = "crates/simulation" }
 ui = { path = "crates/ui" }
 
 # Third-party crates. wgpu 26 is the newest line that supports Rust 1.85;
@@ -48,3 +51,4 @@ all = { level = "warn", priority = -1 }
 [profile.release]
 lto = "thin"
 codegen-units = 1
+opt-level = 3
