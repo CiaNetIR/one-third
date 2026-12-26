@@ -12,39 +12,16 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
+use crate::assets;
+use crate::commands::Controls;
+use crate::desktop::Options;
 use crate::game::{Session, Start};
-use crate::input::{Controls, Input};
+use crate::gpu::{open_device, plain_format, scaled};
+use crate::input::Input;
 use crate::menu::{Choice, Page, Screen, Settings};
 use crate::overlay::{Align, WHITE};
-use crate::render::Renderer;
+use crate::render::{Detail, Renderer};
 use crate::sound::Sound;
-use crate::{Options, assets};
-
-/// Opens a device on the best adapter.
-pub(crate) fn open_device(
-    instance: &wgpu::Instance,
-    surface: Option<&wgpu::Surface<'_>>,
-) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), String> {
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: surface,
-        force_fallback_adapter: false,
-    }))
-    .map_err(|error| {
-        format!("No DirectX 12 or Vulkan graphics driver was found. Update the driver. ({error})")
-    })?;
-    let info = adapter.get_info();
-    crate::log(&format!("{} on {:?}", info.name, info.backend));
-    let limits = wgpu::Limits::default().using_resolution(adapter.limits());
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("air-dominion"),
-        required_features: wgpu::Features::empty(),
-        required_limits: limits,
-        ..Default::default()
-    }))
-    .map_err(|error| format!("The graphics device could not be opened: {error}"))?;
-    Ok((adapter, device, queue))
-}
 
 struct Graphics {
     window: Arc<Window>,
@@ -76,18 +53,7 @@ impl Graphics {
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .ok_or("The graphics driver cannot draw into this window.")?;
-        // The renderer encodes gamma itself.
-        config.format = surface
-            .get_capabilities(&adapter)
-            .formats
-            .into_iter()
-            .find(|format| {
-                matches!(
-                    format,
-                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
-                )
-            })
-            .unwrap_or_else(|| config.format.remove_srgb_suffix());
+        config.format = plain_format(&surface, &adapter, config.format);
         config.present_mode = wgpu::PresentMode::AutoVsync;
         config.desired_maximum_frame_latency = 2;
         surface.configure(&device, &config);
@@ -99,7 +65,14 @@ impl Graphics {
         let extent = scaled((config.width, config.height), options.scale);
         std::thread::spawn(move || {
             let renderer = assets::folder().and_then(|folder| {
-                Renderer::new(their_device, their_queue, format, extent, &folder, 4_096)
+                Renderer::new(
+                    their_device,
+                    their_queue,
+                    format,
+                    extent,
+                    &folder,
+                    Detail::DESKTOP,
+                )
             });
             // The window may have been closed in the meantime.
             let _ = sender.send(renderer);
@@ -161,11 +134,6 @@ impl Graphics {
         self.queue.submit([encoder.finish()]);
         texture.present();
     }
-}
-
-fn scaled(size: (u32, u32), scale: f32) -> (u32, u32) {
-    let apply = |v: u32| ((v as f32 * scale).round() as u32).max(16);
-    (apply(size.0), apply(size.1))
 }
 
 struct App {

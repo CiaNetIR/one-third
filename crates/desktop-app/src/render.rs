@@ -16,7 +16,6 @@ use crate::landscape::{self, Built, CHUNK, LAND_MAP, LandMap, Streamer, TREE_MOD
 use crate::overlay::{Canvas, Ink};
 use crate::sky::{self, CLOUD_SIZE, NOISE_SIZE, SKY_SIZE, Sky};
 
-const SHADOW_SIZE: u32 = 3_072;
 const NEAR: f32 = 0.06;
 const SAMPLES: u32 = 4;
 const BLOOM_LEVELS: usize = 6;
@@ -55,6 +54,36 @@ const MODEL_NAMES: [&str; 13] = [
     TREE_MODELS[1],
     TREE_MODELS[2],
 ];
+
+/// What a picture may cost, chosen for the device.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Detail {
+    /// Largest side of a model texture.
+    pub(crate) textures: u32,
+    /// Side of one shadow cascade.
+    pub(crate) shadows: u32,
+    /// Share of the trees beyond the nearest groves.
+    pub(crate) trees: f64,
+    /// Images and models decoded at once; decoding a large one takes over 100 MB.
+    pub(crate) loaders: usize,
+}
+
+impl Detail {
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) const DESKTOP: Self = Self {
+        textures: 4_096,
+        shadows: 3_072,
+        trees: 1.0,
+        loaders: 16,
+    };
+    /// Fits the memory limit that iOS sets for an app.
+    pub(crate) const PHONE: Self = Self {
+        textures: 1_024,
+        shadows: 1_536,
+        trees: 0.5,
+        loaders: 1,
+    };
+}
 
 /// How a movable group is posed.
 #[derive(Debug, Clone, Copy)]
@@ -284,6 +313,7 @@ pub(crate) struct Renderer {
     shadow_group: wgpu::BindGroup,
     shadow_layers: Vec<wgpu::TextureView>,
     cascades: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    detail: Detail,
     models: Vec<GpuModel>,
     /// Instances per part of all models, for the scene and two shadow sets.
     bins: [Vec<Vec<Instance>>; 3],
@@ -712,12 +742,18 @@ fn level_for(angle: f32, levels: usize) -> usize {
 }
 
 /// Light-space matrix of one cascade, in camera-relative coordinates.
-fn cascade(sun: Vec3, centre: DVec3, camera: DVec3, radius: f64, depth: f64) -> Mat4 {
+fn cascade(
+    sun: Vec3,
+    centre: DVec3,
+    camera: DVec3,
+    (radius, depth): (f64, f64),
+    pixels: u32,
+) -> Mat4 {
     let forward = -sun.as_dvec3();
     let right = forward.cross(DVec3::Y).normalize();
     let up = right.cross(forward);
     // Whole texels keep shadow edges from crawling.
-    let texel = 2.0 * radius / f64::from(SHADOW_SIZE);
+    let texel = 2.0 * radius / f64::from(pixels);
     let snap = |v: f64| (v / texel).floor() * texel;
     let offset = |axis: DVec3| (axis.dot(camera) - snap(axis.dot(centre))) as f32;
     let (r, d) = (radius as f32, (2.0 * depth) as f32);
@@ -743,7 +779,7 @@ impl Renderer {
         output: wgpu::TextureFormat,
         size: (u32, u32),
         folder: &Path,
-        texture_limit: u32,
+        detail: Detail,
     ) -> Result<Self, String> {
         let sun = vec3(0.62, 0.52, -0.58).normalize();
         let (land, sky, noise, clouds, models) = std::thread::scope(|scope| {
@@ -751,15 +787,17 @@ impl Renderer {
             let sky = scope.spawn(|| Sky::new(sun));
             let noise = scope.spawn(sky::surface_noise);
             let clouds = scope.spawn(sky::cloud_noise);
-            let models: Vec<_> = MODEL_NAMES
-                .iter()
-                .map(|name| scope.spawn(move || assets::load(folder, name, texture_limit)))
-                .collect();
             let failed = |_| "a loading thread failed".to_owned();
-            let models = models
-                .into_iter()
-                .map(|job| job.join().map_err(failed)?)
-                .collect::<Result<Vec<Model>, String>>()?;
+            let mut models: Vec<Model> = Vec::new();
+            for names in MODEL_NAMES.chunks(detail.loaders) {
+                let jobs: Vec<_> = names
+                    .iter()
+                    .map(|name| scope.spawn(move || assets::load(folder, name, detail)))
+                    .collect();
+                for job in jobs {
+                    models.push(job.join().map_err(failed)??);
+                }
+            }
             Ok::<_, String>((
                 land.join().map_err(failed)?,
                 sky.join().map_err(failed)?,
@@ -848,7 +886,7 @@ impl Renderer {
             ],
         );
 
-        let shadow_map = gpu::target(&device, (SHADOW_SIZE, SHADOW_SIZE), DEPTH, 1, 3);
+        let shadow_map = gpu::target(&device, (detail.shadows, detail.shadows), DEPTH, 1, 3);
         let shadow_view = shadow_map.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
@@ -942,6 +980,7 @@ impl Renderer {
             shadow_group,
             shadow_layers,
             cascades,
+            detail,
             models,
             bins,
             screens,
@@ -958,11 +997,13 @@ impl Renderer {
     }
 
     /// Device used for the surface and for reading pixels back.
+    #[cfg(not(target_os = "ios"))]
     pub(crate) fn device(&self) -> &wgpu::Device {
         &self.device
     }
 
     /// Queue of the device.
+    #[cfg(not(target_os = "ios"))]
     pub(crate) fn queue(&self) -> &wgpu::Queue {
         &self.queue
     }
@@ -1126,7 +1167,7 @@ impl Renderer {
                     } else {
                         landscape::TREE_RANGE
                     };
-                    let count = (trees.len() as f64 * keep) as u32;
+                    let count = (trees.len() as f64 * keep * self.detail.trees) as u32;
                     if distance < range && count > 0 {
                         far.push((key, kind, count));
                         self.stats.trees += count;
@@ -1264,10 +1305,11 @@ impl Renderer {
             camera + forward * 14.0
         };
         let matrices = [
-            cascade(self.sun, subject, camera, 17.0, 60.0),
-            cascade(self.sun, camera + forward * 95.0, camera, 130.0, 400.0),
-            cascade(self.sun, camera + forward * 640.0, camera, 900.0, 1_500.0),
-        ];
+            (subject, (17.0, 60.0)),
+            (camera + forward * 95.0, (130.0, 400.0)),
+            (camera + forward * 640.0, (900.0, 1_500.0)),
+        ]
+        .map(|(centre, extent)| cascade(self.sun, centre, camera, extent, self.detail.shadows));
         for (matrix, (buffer, _)) in matrices.iter().zip(&self.cascades) {
             self.queue
                 .write_buffer(buffer, 0, bytemuck::cast_slice(&matrix.to_cols_array()));
@@ -1770,7 +1812,7 @@ mod tests {
         let sun = vec3(0.6, 0.5, -0.6).normalize();
         let camera = DVec3::new(1_000.0, 200.0, -3_000.0);
         let centre = camera + DVec3::new(5.0, -3.0, 8.0);
-        let matrix = cascade(sun, centre, camera, 20.0, 60.0);
+        let matrix = cascade(sun, centre, camera, (20.0, 60.0), 3_072);
         let p = matrix.transform_point3((centre - camera).as_vec3());
         assert!(p.x.abs() < 0.01 && p.y.abs() < 0.01 && (p.z - 0.5).abs() < 0.01);
         // Points nearer the sun are nearer in the map.

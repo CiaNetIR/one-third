@@ -5,12 +5,13 @@ use glam::{DVec3, Vec3, dvec3, vec3};
 use renderer::world_to_render;
 use simulation::{Event, World};
 
-use crate::Options;
-use crate::app::open_device;
+use crate::commands::Controls;
+use crate::desktop::Options;
 use crate::game::{Session, Start, View, look_along};
-use crate::input::Controls;
+use crate::gpu::open_device;
 use crate::menu::{Page, Screen, Settings};
-use crate::render::{Eye, Renderer, airbase_position};
+use crate::render::{Detail, Eye, Renderer, airbase_position};
+use crate::touch::Flow;
 
 const FRAME: f64 = 1.0 / 60.0;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -24,11 +25,31 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
     let mut session = stage(&options.scene, options.seed)?;
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
     let (_, device, queue) = open_device(&instance, None)?;
+    let phone = options.scene.starts_with("touch");
+    let detail = if phone {
+        Detail::PHONE
+    } else {
+        Detail::DESKTOP
+    };
+    // A notch takes about an eighth of the height on both sides.
+    let wide = options.size.0 > 2 * options.size.1;
+    let notch = if wide {
+        options.size.1 as f32 * 0.15
+    } else {
+        0.0
+    };
+    let mut flow = Flow::new(options.size, (notch, notch), options.seed);
+    if phone && options.scene != "touch-menu" {
+        flow.play(std::mem::replace(&mut session, stage("menu", 1)?), 1.0);
+    }
     let folder = crate::assets::folder()?;
-    let mut renderer = Renderer::new(device, queue, FORMAT, options.size, &folder, 4_096)?;
+    let mut renderer = Renderer::new(device, queue, FORMAT, options.size, &folder, detail)?;
     let target = crate::gpu::target(renderer.device(), options.size, FORMAT, 1, 1);
     let view = crate::gpu::view(&target);
-    let picture = |session: &Session| {
+    let picture = |session: &Session, flow: &Flow| {
+        if phone {
+            return flow.frame(options.size);
+        }
         let plain = matches!(options.scene.as_str(), "forest" | "airbase" | "coast");
         let mut frame = session.frame(options.size, !plain);
         if options.scene == "menu" {
@@ -41,13 +62,14 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
         frame
     };
     // Two frames, because motion blur needs a previous camera.
-    renderer.render(&picture(&session), &view, true);
+    renderer.render(&picture(&session, &flow), &view, true);
     let controls = Controls {
         throttle: 1.0,
         ..Controls::default()
     };
     session.update(&controls, FRAME, &mut Synth::new(48_000.0));
-    renderer.render(&picture(&session), &view, true);
+    flow.update(FRAME, &mut Synth::new(48_000.0));
+    renderer.render(&picture(&session, &flow), &view, true);
     let stats = renderer.stats;
     crate::log(&format!(
         "{}: {} draws, {:.2} M triangles, {} tiles, {} trees, {} culled",
@@ -185,9 +207,11 @@ fn takeoff(session: &mut Session, height: f64) {
 fn stage(scene: &str, seed: u32) -> Result<Session, String> {
     let base = airbase_position();
     let mut session = match scene {
-        "runway" | "takeoff" | "airbase" | "forest" => Session::new(seed, 0.4, Start::Runway),
+        "runway" | "takeoff" | "airbase" | "forest" | "touch" => {
+            Session::new(seed, 0.4, Start::Runway)
+        }
         "combat" => return Ok(combat(seed)),
-        "menu" => {
+        "menu" | "touch-menu" => {
             let mut session = Session::new(seed, 0.4, Start::Demo);
             fly(&mut session, |s| (s.time() < 4.0).then(Controls::default));
             return Ok(session);
@@ -213,7 +237,7 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
                 0.82,
             ));
         }
-        "takeoff" => takeoff(&mut session, 12.0),
+        "takeoff" | "touch" => takeoff(&mut session, 12.0),
         "airbase" => {
             let eye = base + dvec3(-420.0, 120.0, 900.0);
             session.fixed_eye = Some(fixed(eye, base + dvec3(120.0, 0.0, 0.0), 0.8));
@@ -256,7 +280,7 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
                 0.75,
             ));
         }
-        "cockpit" => {
+        "cockpit" | "touch-cockpit" => {
             session.view = View::Cockpit;
             session.world = World::new(seed, 0.4);
             fly(&mut session, |s| {

@@ -23,6 +23,13 @@ pub(crate) struct Ink {
     color: Color,
 }
 
+/// Room at the sides of a touch screen, as a share of its height.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Margins {
+    pub(crate) left: f32,
+    pub(crate) right: f32,
+}
+
 /// Horizontal text anchor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Align {

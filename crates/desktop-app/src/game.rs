@@ -10,10 +10,10 @@ use simulation::{
     Event, HitKind, Jet, JetStatus, PlayerInput, RadarWarning, Stage, Team, World, terrain,
 };
 
+use crate::commands::Controls;
 use crate::effects::{self, Effects, Trail};
 use crate::hud;
-use crate::input::Controls;
-use crate::overlay::{AMBER, Canvas, Color, GREEN, RED, WHITE};
+use crate::overlay::{AMBER, Canvas, Color, GREEN, Margins, RED, WHITE};
 use crate::render::{Draw, Eye, Flash, Frame, Jetstream, ModelId, Motion, along};
 
 /// Pilot's eye in the player model.
@@ -54,6 +54,8 @@ pub(crate) struct Session {
     pub(crate) hit_marker: f32,
     pub(crate) gear_down: bool,
     pub(crate) flaps_down: bool,
+    /// Set when the game is played on a touch screen.
+    pub(crate) touch: Option<Margins>,
     /// Camera set from outside, for screenshots.
     pub(crate) fixed_eye: Option<Eye>,
     start: Start,
@@ -105,6 +107,7 @@ impl Session {
             hit_marker: 0.0,
             gear_down: start == Start::Runway,
             flaps_down: start == Start::Runway,
+            touch: None,
             fixed_eye: None,
             start,
             accumulator: 0.0,

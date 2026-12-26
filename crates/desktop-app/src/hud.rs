@@ -13,6 +13,8 @@ use crate::game::{Session, View, attitude, specific_force};
 use crate::overlay::{AMBER, Align, BLUE, Canvas, Color, DIM, GREEN, RED, WHITE};
 use crate::render::{Eye, PANEL_SIZE, airbase_position};
 
+/// Symbols are larger on a small touch screen.
+const TOUCH_ZOOM: f32 = 1.2;
 /// Range of the radar scope in metres.
 const SCOPE: f64 = 14_000.0;
 
@@ -408,10 +410,27 @@ fn hint(session: &Session) -> Option<(&'static str, Color)> {
     None
 }
 
+/// The same hint without the names of keys.
+fn without_keys(text: &'static str) -> &'static str {
+    match text {
+        "MISSILE - BREAK AND FLARE [X]" => "MISSILE - BREAK AND USE FLARES",
+        "GEAR UP - CHECK [G]" => "CHECK GEAR",
+        "GEAR UP [G]   FLAPS UP [F]" => "RAISE GEAR AND FLAPS",
+        "HOLD [SHIFT] FOR FULL AFTERBURNER" => "PUSH THE THROTTLE TO THE TOP",
+        "ROTATE - PULL UP [S]" => "ROTATE - PULL THE STICK DOWN",
+        "ACCELERATE - KEEP STRAIGHT [Q] [E]" => "ACCELERATE - KEEP STRAIGHT",
+        other => other,
+    }
+}
+
 /// Draws the whole head-up display.
 pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
     canvas.shadow = 0.42;
-    let s = size.1 as f32 / 1_080.0;
+    let mut s = size.1 as f32 / 1_080.0;
+    if session.touch.is_some() {
+        // Squarer tablets are limited by their width.
+        s = s.min(size.0 as f32 / 1_760.0) * TOUCH_ZOOM;
+    }
     let size = vec2(size.0 as f32, size.1 as f32);
     let eye = session.eye();
     let world = &session.world;
@@ -422,7 +441,13 @@ pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
     }
     let t = telemetry(session);
     let centre = size * 0.5;
-    let reach = (size.x * 0.27).min(520.0 * s);
+    // Thumbs need the lower corners, so the tapes move in.
+    let most = if session.touch.is_some() {
+        360.0
+    } else {
+        520.0
+    };
+    let reach = (size.x * 0.27).min(most * s);
     let speed = Tape {
         x: centre.x - reach,
         side: -1.0,
@@ -440,7 +465,13 @@ pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
     tape(canvas, &speed, centre.y, s);
     tape(canvas, &altitude, centre.y, s);
     let small = 14.0 * s;
-    let left = vec2(speed.x - 8.0 * s, centre.y + 214.0 * s);
+    // On a touch screen the thumbs cover what is below the tapes.
+    let row = if session.touch.is_some() {
+        -276.0
+    } else {
+        214.0
+    } * s;
+    let left = vec2(speed.x - 8.0 * s, centre.y + row);
     let lines = [
         format!("M {:.2}", t.mach),
         format!("G {:.1}", t.load_factor),
@@ -496,7 +527,15 @@ pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
     }
     symbols(canvas, session, &eye, size, s);
     let radius = 104.0 * s;
-    let place = vec2(36.0 * s + radius, size.y - 36.0 * s - radius);
+    let place = session.touch.map_or(
+        vec2(36.0 * s + radius, size.y - 36.0 * s - radius),
+        |margins| {
+            vec2(
+                margins.left * size.y + 36.0 * s + radius,
+                100.0 * s + radius,
+            )
+        },
+    );
     scope(canvas, session, place, radius, s);
     status(canvas, session, size, s);
     if session.hit_marker > 0.0 {
@@ -512,8 +551,12 @@ pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
 fn status(canvas: &mut Canvas, session: &Session, size: Vec2, s: f32) {
     let player = session.world.player();
     let t = telemetry(session);
-    let low = size - vec2(330.0, 214.0) * s;
-    let high = size - Vec2::splat(36.0 * s);
+    let high = session
+        .touch
+        .map_or(size - Vec2::splat(36.0 * s), |margins| {
+            vec2(size.x - margins.right * size.y - 36.0 * s, 316.0 * s)
+        });
+    let low = high - vec2(294.0, 178.0) * s;
     canvas.bar(low, high, [0.0, 0.05, 0.03, 0.5]);
     canvas.frame(low, high, 1.4 * s, DIM);
     let (weapon, count) = stores(session);
@@ -571,13 +614,15 @@ fn status(canvas: &mut Canvas, session: &Session, size: Vec2, s: f32) {
         format!("{:.0}%", player.structure / STRUCTURE * 100.0),
         if player.structure < 40.0 { RED } else { GREEN },
     );
-    let at = vec2(high.x, low.y - 24.0 * s);
+    let below = session.touch.map(|_| high.y + 12.0 * s);
+    let at = vec2(high.x, below.unwrap_or(low.y - 24.0 * s));
     canvas.text(at, 14.0 * s, Align::Right, AMBER, &flags.join("  "));
 }
 
 fn messages(canvas: &mut Canvas, session: &Session, size: Vec2, s: f32) {
     let world = &session.world;
-    let top = vec2(36.0, 34.0) * s;
+    let margins = session.touch.unwrap_or_default();
+    let top = vec2(margins.left * size.y + 36.0 * s, 34.0 * s);
     canvas.text(
         top,
         17.0 * s,
@@ -606,7 +651,13 @@ fn messages(canvas: &mut Canvas, session: &Session, size: Vec2, s: f32) {
         y += 34.0 * s;
     }
     if let Some((text, color)) = hint(session) {
-        let at = vec2(size.x * 0.5, size.y * 0.75);
+        let share = if session.touch.is_some() { 0.67 } else { 0.75 };
+        let at = vec2(size.x * 0.5, size.y * share);
+        let text = if session.touch.is_some() {
+            without_keys(text)
+        } else {
+            text
+        };
         canvas.text(at, 21.0 * s, Align::Centre, color, text);
     }
 }

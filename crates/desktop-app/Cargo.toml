@@ -1,6 +1,6 @@
 [package]
 name = "desktop-app"
-description = "Native Windows and Linux build of AIR DOMINION on wgpu"
+description = "Native AIR DOMINION on wgpu: Windows and Linux program, shared with the iOS app"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,18 +17,21 @@ aircraft-systems.workspace = true
 audio.workspace = true
 bytemuck.workspace = true
 combat.workspace = true
-cpal = "0.16"
 flight-model.workspace = true
-gilrs = "0.11"
 glam.workspace = true
 gltf = { version = "1.4", features = ["KHR_materials_emissive_strength"] }
 half = { version = "2.4", features = ["bytemuck"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
 pollster = "0.4"
 renderer.workspace = true
 simulation.workspace = true
 ui.workspace = true
 wgpu = { workspace = true, features = ["dx12", "vulkan", "metal"] }
+
+# The iOS app brings its own window, touch input and audio output.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+cpal = "0.16"
+gilrs = "0.11"
+image = { version = "0.25", default-features = false, features = ["png"] }
 winit = { workspace = true, features = ["wayland", "wayland-dlopen"] }
 
 [dev-dependencies]

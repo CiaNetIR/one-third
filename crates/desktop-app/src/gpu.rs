@@ -10,6 +10,62 @@ pub(crate) const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Depth format; depth is reversed.
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// Opens a device on the best adapter.
+pub(crate) fn open_device(
+    instance: &wgpu::Instance,
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), String> {
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: surface,
+        force_fallback_adapter: false,
+    }))
+    .map_err(|error| {
+        format!("No DirectX 12, Vulkan or Metal driver was found. Update the driver. ({error})")
+    })?;
+    let info = adapter.get_info();
+    crate::log(&format!("{} on {:?}", info.name, info.backend));
+    // Phones may fall short of the default limits in places the game never needs.
+    let limits = if cfg!(target_os = "ios") {
+        adapter.limits()
+    } else {
+        wgpu::Limits::default().using_resolution(adapter.limits())
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("air-dominion"),
+        required_features: wgpu::Features::empty(),
+        required_limits: limits,
+        ..Default::default()
+    }))
+    .map_err(|error| format!("The graphics device could not be opened: {error}"))?;
+    Ok((adapter, device, queue))
+}
+
+/// Surface format without automatic gamma, because the renderer encodes it.
+pub(crate) fn plain_format(
+    surface: &wgpu::Surface<'_>,
+    adapter: &wgpu::Adapter,
+    fallback: wgpu::TextureFormat,
+) -> wgpu::TextureFormat {
+    surface
+        .get_capabilities(adapter)
+        .formats
+        .into_iter()
+        .find(|format| {
+            matches!(
+                format,
+                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+            )
+        })
+        .unwrap_or_else(|| fallback.remove_srgb_suffix())
+}
+
+/// Size of the 3D picture at a resolution scale.
+pub(crate) fn scaled(size: (u32, u32), scale: f32) -> (u32, u32) {
+    let apply = |v: u32| ((v as f32 * scale).round() as u32).max(16);
+    (apply(size.0), apply(size.1))
+}
+
 /// Vertex buffer that grows with its content.
 pub(crate) struct Stream {
     buffer: wgpu::Buffer,

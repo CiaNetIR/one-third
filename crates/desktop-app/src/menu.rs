@@ -2,8 +2,8 @@
 
 use glam::{Vec2, vec2};
 
-use crate::input::Menu;
-use crate::overlay::{AMBER, Align, BLUE, Canvas, Color, WHITE};
+use crate::commands::Menu;
+use crate::overlay::{AMBER, Align, BLUE, Canvas, Color, Margins, WHITE};
 
 /// What the menu is shown for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +30,7 @@ pub(crate) enum Choice {
 pub(crate) struct Screen {
     pub(crate) page: Page,
     selected: usize,
+    touch: Option<Margins>,
 }
 
 /// Adjustable settings.
@@ -79,9 +80,50 @@ const CONTROLS: [(&str, &str); 14] = [
     ("MENU", "ESC"),
 ];
 
+const TOUCH_CONTROLS: [(&str, &str); 8] = [
+    ("LEFT THUMB", "STICK - PULL DOWN TO CLIMB"),
+    ("RIGHT LEVER", "THROTTLE - TOP IS AFTERBURNER"),
+    ("< >", "RUDDER AND STEERING"),
+    ("TGT", "NEXT TARGET"),
+    ("WPN", "INFRARED OR RADAR MISSILE"),
+    ("BRAKE", "WHEELS AND AIR BRAKE"),
+    ("VIEW", "COCKPIT AND OTHER CAMERAS"),
+    ("DRAG THE SKY", "LOOK AROUND"),
+];
+
+/// Menus are larger on a small touch screen.
+const TOUCH_ZOOM: f32 = 1.3;
+
 impl Screen {
     pub(crate) fn new(page: Page) -> Self {
-        Self { page, selected: 0 }
+        Self {
+            page,
+            selected: 0,
+            touch: None,
+        }
+    }
+
+    /// Larger, clear of the notch, and with the touch controls explained.
+    pub(crate) fn with_touch(self, margins: Margins) -> Self {
+        Self {
+            touch: Some(margins),
+            ..self
+        }
+    }
+
+    /// Pixels per menu unit and left edge in units for a picture height.
+    fn scale(&self, height: f32) -> (f32, f32) {
+        self.touch.map_or((height / 1_080.0, 110.0), |margins| {
+            let s = height / 1_080.0 * TOUCH_ZOOM;
+            (s, 70.0 + margins.left * height / s)
+        })
+    }
+
+    /// Centre of the first item in pixels.
+    #[cfg(test)]
+    pub(crate) fn first_item(&self, height: f32) -> Vec2 {
+        let (low, size) = self.place(0, height);
+        (low + size * 0.5) * self.scale(height).0
     }
 
     fn items(&self, settings: &Settings) -> Vec<(String, Choice)> {
@@ -104,7 +146,9 @@ impl Screen {
             Page::Main => {
                 items.extend(missions);
                 items.extend(options);
-                items.push(("QUIT".to_owned(), Choice::Quit));
+                if self.touch.is_none() {
+                    items.push(("QUIT".to_owned(), Choice::Quit));
+                }
             }
             Page::Pause => {
                 items.push(("RESUME".to_owned(), Choice::Resume));
@@ -119,9 +163,14 @@ impl Screen {
         items
     }
 
-    /// Top left corner and size of an item in a 1080-line picture.
-    fn place(index: usize) -> (Vec2, Vec2) {
-        (vec2(110.0, 420.0 + 66.0 * index as f32), vec2(560.0, 52.0))
+    /// Top left corner and size of an item in menu units.
+    fn place(&self, index: usize, height: f32) -> (Vec2, Vec2) {
+        let top = if self.touch.is_some() { 330.0 } else { 420.0 };
+        let left = self.scale(height).1;
+        (
+            vec2(left, top + 66.0 * index as f32),
+            vec2(560.0, if self.touch.is_some() { 60.0 } else { 52.0 }),
+        )
     }
 
     /// Handles input; `pointer` is the mouse position if it moved or clicked.
@@ -141,9 +190,9 @@ impl Screen {
             self.selected = (self.selected + items.len() - 1) % items.len();
         }
         let hovered = pointer.and_then(|p| {
-            let p = p * 1_080.0 / height;
+            let p = p / self.scale(height).0;
             (0..items.len()).find(|i| {
-                let (low, size) = Self::place(*i);
+                let (low, size) = self.place(*i, height);
                 p.cmpge(low).all() && p.cmple(low + size).all()
             })
         });
@@ -161,16 +210,18 @@ impl Screen {
     }
 
     pub(crate) fn draw(&self, canvas: &mut Canvas, size: (u32, u32), settings: &Settings) {
-        let s = size.1 as f32 / 1_080.0;
         let (width, height) = (size.0 as f32, size.1 as f32);
+        let (s, left) = self.scale(height);
+        // Titles stand higher on a touch screen, which shows fewer lines.
+        let raise = if self.touch.is_some() { 100.0 } else { 0.0 };
         let faint: Color = [0.8, 0.88, 1.0, 0.72];
         canvas.bar(Vec2::ZERO, vec2(width, height), [0.0, 0.01, 0.03, 0.28]);
         canvas.bar(
             Vec2::ZERO,
-            vec2(720.0 * s, height),
+            vec2((left + 610.0) * s, height),
             [0.0, 0.012, 0.03, 0.45],
         );
-        let at = |x: f32, y: f32| vec2(x, y) * s;
+        let at = |x: f32, y: f32| vec2(left + x, y - raise) * s;
         let (title, note) = match self.page {
             Page::Main => (
                 "AIR DOMINION".to_owned(),
@@ -183,12 +234,12 @@ impl Screen {
             ),
         };
         canvas.weight = 0.15;
-        canvas.text(at(110.0, 200.0), 60.0 * s, Align::Left, WHITE, &title);
+        canvas.text(at(0.0, 200.0), 60.0 * s, Align::Left, WHITE, &title);
         canvas.weight = 0.13;
-        canvas.bar(at(110.0, 288.0), at(250.0, 293.0), AMBER);
-        canvas.text(at(110.0, 316.0), 19.0 * s, Align::Left, faint, &note);
+        canvas.bar(at(0.0, 288.0), at(140.0, 293.0), AMBER);
+        canvas.text(at(0.0, 316.0), 19.0 * s, Align::Left, faint, &note);
         for (index, (text, _)) in self.items(settings).iter().enumerate() {
-            let (low, extent) = Self::place(index);
+            let (low, extent) = self.place(index, height);
             let active = index == self.selected;
             if active {
                 canvas.bar(low * s, (low + extent) * s, [1.0, 0.66, 0.2, 0.16]);
@@ -198,13 +249,19 @@ impl Screen {
             let place = (low + vec2(24.0, 16.0)) * s;
             canvas.text(place, 21.0 * s, Align::Left, color, text);
         }
-        let right = width - 110.0 * s;
-        let top = height - 480.0 * s;
+        let (rows, right, top) = self.touch.map_or(
+            (&CONTROLS[..], width - 110.0 * s, height - 480.0 * s),
+            |margins| {
+                let right = width - (margins.right * height + 60.0 * s);
+                (&TOUCH_CONTROLS[..], right, height - 420.0 * s)
+            },
+        );
+        let split = if self.touch.is_some() { 420.0 } else { 330.0 };
         canvas.text(vec2(right, top), 17.0 * s, Align::Right, BLUE, "CONTROLS");
-        for (row, (what, keys)) in CONTROLS.iter().enumerate() {
+        for (row, (what, keys)) in rows.iter().enumerate() {
             let y = top + (38.0 + 27.0 * row as f32) * s;
             canvas.text(
-                vec2(right - 330.0 * s, y),
+                vec2(right - split * s, y),
                 13.0 * s,
                 Align::Right,
                 faint,

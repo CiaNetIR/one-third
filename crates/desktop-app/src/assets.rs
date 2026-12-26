@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
+use crate::render::Detail;
+
 /// Vertex of a model mesh.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -158,11 +160,15 @@ fn to_rgba(image: gltf::image::Data) -> (u32, u32, Vec<u8>) {
     (image.width, image.height, pixels)
 }
 
-/// Reads one model; textures larger than `limit` are reduced.
-pub(crate) fn load(folder: &Path, name: &str, limit: u32) -> Result<Model, String> {
+/// Reads one model and reduces its textures to the wanted detail.
+pub(crate) fn load(folder: &Path, name: &str, detail: Detail) -> Result<Model, String> {
     let path = folder.join("models").join(format!("{name}.gltf"));
-    let (doc, buffers, images) =
-        gltf::import(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let failed = |error: gltf::Error| format!("{}: {error}", path.display());
+    let gltf::Gltf {
+        document: doc,
+        blob,
+    } = gltf::Gltf::open(&path).map_err(failed)?;
+    let buffers = gltf::import_buffers(&doc, path.parent(), blob).map_err(failed)?;
 
     let materials: Vec<Material> = doc
         .materials()
@@ -212,22 +218,34 @@ pub(crate) fn load(folder: &Path, name: &str, limit: u32) -> Result<Model, Strin
         .flat_map(|m| [m.albedo, m.glow])
         .flatten()
         .collect();
-    let pictures = std::thread::scope(|scope| {
-        let jobs: Vec<_> = images
-            .into_iter()
-            .enumerate()
-            .map(|(index, image)| {
-                let srgb = colour.contains(&index);
-                scope.spawn(move || {
-                    let (width, height, pixels) = to_rgba(image);
-                    mip_chain(width, height, pixels, srgb, limit)
+    // Full-size images live only as long as their own thread.
+    let (images, buffers): (Vec<_>, &[_]) = (doc.images().collect(), &buffers);
+    let mut pictures = Vec::new();
+    for group in images.chunks(detail.loaders) {
+        let done = std::thread::scope(|scope| {
+            let jobs: Vec<_> = group
+                .iter()
+                .map(|image| {
+                    let srgb = colour.contains(&image.index());
+                    let source = image.source();
+                    let base = path.parent();
+                    scope.spawn(move || {
+                        let data = gltf::image::Data::from_source(source, base, buffers)?;
+                        let (width, height, pixels) = to_rgba(data);
+                        Ok(mip_chain(width, height, pixels, srgb, detail.textures))
+                    })
                 })
-            })
-            .collect();
-        jobs.into_iter()
-            .map(|job| job.join().map_err(|_| "image decoding failed".to_owned()))
-            .collect::<Result<Vec<_>, _>>()
-    })?;
+                .collect();
+            jobs.into_iter()
+                .map(|job| {
+                    job.join()
+                        .map_err(|_| "image decoding failed".to_owned())?
+                        .map_err(failed)
+                })
+                .collect::<Result<Vec<_>, String>>()
+        })?;
+        pictures.extend(done);
+    }
 
     let mut model = Model {
         parts: Vec::new(),
@@ -241,7 +259,7 @@ pub(crate) fn load(folder: &Path, name: &str, limit: u32) -> Result<Model, Strin
         return Err(format!("{name}: no scene"));
     };
     for node in scene.nodes() {
-        visit(&node, Mat4::IDENTITY, &buffers, &mut model)?;
+        visit(&node, Mat4::IDENTITY, buffers, &mut model)?;
     }
     model.radius = model
         .parts
