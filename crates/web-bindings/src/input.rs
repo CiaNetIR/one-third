@@ -60,6 +60,8 @@ impl InputState {
             throttle: self.throttle,
             airbrake: self.value(KeyCode::KeyB),
             flaps: 0.0,
+            gear: 0.0,
+            brakes: 0.0,
         }
         .sanitized()
     }

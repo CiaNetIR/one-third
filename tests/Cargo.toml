@@ -40,3 +40,7 @@ ui.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "runway_tests"
+path = "runway_tests.rs"

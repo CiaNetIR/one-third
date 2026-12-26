@@ -33,7 +33,7 @@ export const terrainGrid = (x, z, step, count) => engine.terrainGrid(x, z, step,
 /** One mission. Call `advance` once per frame, then read the snapshots. */
 export class Mission {
   constructor({ difficulty = 0.4, demo = false } = {}) {
-    this.game = new engine.Game((Math.random() * 0xffffffff) >>> 0, difficulty, demo);
+    this.game = new engine.Game((Math.random() * 0xffffffff) >>> 0, difficulty, demo, false);
     this.demo = demo;
     this.read();
   }

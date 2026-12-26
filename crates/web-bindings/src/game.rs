@@ -6,7 +6,7 @@
 use aircraft_systems::{EngineMode, FuelSystem, Powerplant, SystemsSnapshot};
 use audio::{EngineMix, EngineSound};
 use combat::{LockState, Weapon, WeaponKind};
-use flight_model::{ControlInputs, FIXED_TIMESTEP, STANDARD_GRAVITY};
+use flight_model::{ControlInputs, FIXED_TIMESTEP, STANDARD_GRAVITY, condensation};
 use glam::{DQuat, DVec3};
 use simulation::{
     Event, HitKind, Jet, JetStatus, PlayerInput, RadarWarning, STRUCTURE, Stage, Team, World,
@@ -25,6 +25,9 @@ mod button {
     pub const NEXT_TARGET: u32 = 8;
     pub const SWITCH_WEAPON: u32 = 16;
     pub const AIRBRAKE: u32 = 32;
+    pub const GEAR: u32 = 64;
+    pub const FLAPS: u32 = 128;
+    pub const BRAKES: u32 = 256;
 }
 
 /// One mission with its clock.
@@ -34,20 +37,30 @@ pub struct Game {
     clock: FixedTimestep,
     blend: f64,
     events: Vec<f32>,
+    gear_down: bool,
+    flaps_down: bool,
 }
 
 #[wasm_bindgen]
 impl Game {
     /// Starts a mission. With `demo`, a computer pilot flies the player's jet.
+    /// With `runway`, the mission starts on the airbase instead of in the air.
     #[wasm_bindgen(constructor)]
-    pub fn new(seed: u32, difficulty: f64, demo: bool) -> Self {
-        let mut world = World::new(seed, difficulty);
+    pub fn new(seed: u32, difficulty: f64, demo: bool, runway: bool) -> Self {
+        let runway = runway && !demo;
+        let mut world = if runway {
+            World::scramble(seed, difficulty)
+        } else {
+            World::new(seed, difficulty)
+        };
         world.set_autopilot(demo);
         Self {
             world,
             clock: FixedTimestep::default(),
             blend: 0.0,
             events: Vec::new(),
+            gear_down: runway,
+            flaps_down: runway,
         }
     }
 
@@ -67,6 +80,11 @@ impl Game {
         held: u32,
     ) -> u32 {
         let plan = self.clock.advance(frame_time);
+        self.gear_down ^= pressed & button::GEAR != 0;
+        self.flaps_down ^= pressed & button::FLAPS != 0;
+        if self.world.player().on_ground() {
+            self.gear_down = true;
+        }
         let mut input = PlayerInput {
             controls: ControlInputs {
                 pitch,
@@ -74,7 +92,9 @@ impl Game {
                 yaw,
                 throttle,
                 airbrake: f64::from(u8::from(held & button::AIRBRAKE != 0)),
-                flaps: 0.0,
+                flaps: f64::from(u8::from(self.flaps_down)),
+                gear: f64::from(u8::from(self.gear_down)),
+                brakes: f64::from(u8::from(held & button::BRAKES != 0)),
             }
             .sanitized(),
             fire_gun: held & button::GUN != 0,
@@ -227,6 +247,7 @@ impl Game {
             Stage::Fighting => (0.0, 0.0),
             Stage::Intermission(left) => (1.0, left),
             Stage::GameOver(since) => (2.0, since),
+            Stage::Scramble => (3.0, 0.0),
         };
         let mix = EngineMix::new(&EngineSound {
             spool: player.engine.state().spool,
@@ -284,6 +305,11 @@ impl Game {
             mix.roar_gain,
             mix.rumble_gain,
             mix.wind_gain,
+            player.gear.extension(),
+            player.surfaces.position().flaps,
+            f64::from(u8::from(player.on_ground())),
+            condensation::vapour_cone(&player.air),
+            player.controls.brakes,
         ];
         values.iter().map(|value| *value as f32).collect()
     }
@@ -410,6 +436,12 @@ fn encode(event: &Event) -> [f32; 10] {
             [victim.0 as f32, shooter.0 as f32, kind_code(kind)],
             DVec3::ZERO,
         ),
+        Event::Touchdown {
+            position,
+            sink_rate,
+        } => (9.0, position, [sink_rate as f32, 0.0, 0.0], DVec3::ZERO),
+        Event::Gear { down } => (10.0, DVec3::ZERO, [flag(down), 0.0, 0.0], DVec3::ZERO),
+        Event::Serviced => (11.0, DVec3::ZERO, [0.0; 3], DVec3::ZERO),
         Event::Wave { number } => (8.0, DVec3::ZERO, [number as f32, 0.0, 0.0], DVec3::ZERO),
     };
     let (p, v) = (render(position), render(velocity));
@@ -444,10 +476,10 @@ mod tests {
 
     #[test]
     fn snapshots_have_the_documented_strides() {
-        let mut game = Game::new(3, 0.5, false);
+        let mut game = Game::new(3, 0.5, false, false);
         assert_eq!(game.advance(0.1, 0.0, 0.0, 0.0, 0.8, 0, button::GUN), 12);
         assert_eq!(game.jets().len(), 4 * 20);
-        assert_eq!(game.hud().len(), 48);
+        assert_eq!(game.hud().len(), 53);
         game.advance(0.25, 0.0, 0.0, 0.0, 0.8, button::FLARES, button::GUN);
         game.advance(0.25, 0.0, 0.0, 0.0, 0.8, 0, button::GUN);
         assert_eq!(game.flares().len() % 5, 0);
@@ -456,6 +488,15 @@ mod tests {
         assert!(!events.is_empty() && events.len() % 10 == 0);
         assert!(game.take_events().is_empty());
         assert!(game.hud()[14] < 900.0, "rounds were fired");
+    }
+
+    #[test]
+    fn a_runway_start_keeps_the_gear_down_until_airborne() {
+        let mut game = Game::new(3, 0.5, false, true);
+        game.advance(0.2, 0.0, 0.0, 0.0, 0.0, button::GEAR, 0);
+        let hud = game.hud();
+        assert_eq!((hud[38], hud[48], hud[50]), (3.0, 1.0, 1.0));
+        assert_eq!(game.jets().len(), 20, "no bandits yet");
     }
 
     #[test]

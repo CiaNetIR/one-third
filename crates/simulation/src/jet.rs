@@ -4,14 +4,19 @@ use combat::{
     TargetTrack, WeaponKind, ZoneDamageModel,
 };
 use flight_model::{
-    AeroContext, AerodynamicsModel, AirData, Airframe, ControlInputs, EntityId,
+    Actuators, AeroContext, AerodynamicsModel, AirData, Airframe, ControlInputs, EntityId,
     FighterAerodynamics, FlightControlSystem, FlightModel, FlightState, ForceAccumulator,
-    RigidBodyModel, STANDARD_GRAVITY,
+    LandingGear, RigidBodyModel, STANDARD_GRAVITY,
 };
 use glam::DVec3;
 
+use crate::terrain;
+
 /// Structural hit points of an undamaged aircraft.
 pub const STRUCTURE: f64 = 100.0;
+
+/// Vertical speed at which the landing gear collapses, in m/s.
+pub const MAX_SINK_RATE: f64 = 7.0;
 
 /// Which side an aircraft fights on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +73,10 @@ pub struct Jet {
     pub target: Option<EntityId>,
     /// Countermeasures left.
     pub flares: u32,
+    /// Landing gear.
+    pub gear: LandingGear,
+    /// Flight control surfaces.
+    pub surfaces: Actuators,
     /// Computer pilot.
     pub pilot: FighterPilot,
     /// Structural hit points left.
@@ -157,6 +166,8 @@ impl Jet {
             lock: LockComputer::default(),
             target: None,
             flares: loadout.flares,
+            gear: LandingGear::new(false),
+            surfaces: Actuators::default(),
             pilot: FighterPilot::new(skill, seed ^ 0x55),
             structure: STRUCTURE,
             missile_cooldown: 0.0,
@@ -168,6 +179,89 @@ impl Jet {
             flight_controls: FlightControlSystem::new(airframe),
             actuators: 1.0,
         }
+    }
+
+    /// Creates an aircraft parked on the runway with its engines at idle.
+    pub(crate) fn parked(id: EntityId, team: Team, seed: u32) -> Self {
+        let position = DVec3::new(
+            terrain::airbase::NORTH - terrain::airbase::THRESHOLD,
+            terrain::airbase::EAST,
+            0.0,
+        );
+        let mut jet = Self::new(id, team, FlightState::default(), 0.9, seed);
+        jet.gear = LandingGear::new(true);
+        let weight = jet.mass() * STANDARD_GRAVITY;
+        let height = terrain::surface(position.x, position.y) + jet.gear.parked_height(weight);
+        let state = FlightState {
+            position: position - DVec3::Z * height,
+            ..FlightState::default()
+        };
+        jet.body =
+            RigidBodyModel::new(state, *jet.body.mass_properties()).expect("the state is finite");
+        jet.previous = state;
+        jet.engine = Turbofan::running(TurbofanSpec::MULTIROLE, 0.08);
+        jet.controls.gear = 1.0;
+        jet
+    }
+
+    /// Creates an aircraft on final approach to the runway, gear and flaps down.
+    ///
+    /// `touchdown` is the aiming point; the aircraft starts 40 m above it on a
+    /// straight path at `speed` with a vertical speed of `sink`, both in m/s.
+    pub fn on_final(id: EntityId, team: Team, touchdown: DVec3, speed: f64, sink: f64) -> Self {
+        let height = terrain::surface(touchdown.x, touchdown.y) + 40.0;
+        let state = FlightState {
+            position: DVec3::new(touchdown.x - 40.0 * speed / sink, touchdown.y, -height),
+            velocity: DVec3::new(speed, 0.0, sink),
+            attitude: flight_model::attitude::from_heading_pitch_roll(0.0, 0.12, 0.0),
+            ..FlightState::default()
+        };
+        let mut jet = Self::new(id, team, state, 0.9, 1);
+        let _ = jet.fuel.draw(jet.fuel.capacity() * 0.7);
+        jet.gear = LandingGear::new(true);
+        jet.engine = Turbofan::running(TurbofanSpec::MULTIROLE, 0.4);
+        jet.controls.gear = 1.0;
+        jet
+    }
+
+    /// Gross mass in kilograms.
+    pub fn mass(&self) -> f64 {
+        self.body.mass_properties().mass()
+    }
+
+    /// Whether the main wheels stand on the ground.
+    pub fn on_ground(&self) -> bool {
+        self.gear.weight_on_wheels()
+    }
+
+    /// Height of the centre of mass above the surface, in metres.
+    pub fn height(&self) -> f64 {
+        let p = self.state().position;
+        -p.z - terrain::surface(p.x, p.y)
+    }
+
+    /// Whether the ground has been struck by something other than the wheels.
+    pub(crate) fn struck_ground(&self) -> bool {
+        let state = self.state();
+        let touches = |point: DVec3| {
+            let p = state.position + state.attitude * point;
+            p.z >= -terrain::surface(p.x, p.y)
+        };
+        if !self.gear.is_down() {
+            return self.height() <= 1.5;
+        }
+        let half_span = self.airframe.span / 2.0;
+        self.gear.loads().sink_rate > MAX_SINK_RATE
+            || (self.on_ground() && !terrain::airbase::contains(state.position.x, state.position.y))
+            || [
+                DVec3::new(0.0, 0.0, 1.0),
+                DVec3::new(9.0, 0.0, 0.2),
+                DVec3::new(-8.8, 0.0, 0.7),
+                DVec3::new(-3.0, half_span, 0.1),
+                DVec3::new(-3.0, -half_span, 0.1),
+            ]
+            .into_iter()
+            .any(touches)
     }
 
     /// Current rigid-body state.
@@ -277,7 +371,7 @@ impl Jet {
         if let Ok(mass) = self.airframe.mass_properties(self.fuel.remaining()) {
             self.body.set_mass_properties(mass);
         }
-        let mass = self.body.mass_properties().mass();
+        let mass = self.mass();
 
         let mut loads = ForceAccumulator::new();
         loads.add_force(DVec3::X * self.engine.state().thrust);
@@ -291,16 +385,35 @@ impl Jet {
             }
         } else {
             let healthy = self.actuators;
-            self.flight_controls
-                .surfaces(&controls, &state, &self.air, mass, healthy)
+            self.flight_controls.command(
+                &controls,
+                &state,
+                &self.air,
+                mass,
+                healthy,
+                self.on_ground(),
+            )
+        };
+        let surfaces = ControlInputs {
+            gear: self.gear.extension(),
+            ..self.surfaces.update(&surfaces, dt)
         };
         let aerodynamic = self.aerodynamics.loads(&AeroContext {
             state: &state,
             air: &self.air,
             controls: &surfaces,
+            height: self.height(),
         });
-        self.load_factor = -aerodynamic.force.z / (mass * STANDARD_GRAVITY);
         loads.add_wrench(aerodynamic);
+        loads.add_wrench(
+            self.gear
+                .update(&controls, &state, terrain::surface, dt)
+                .wrench,
+        );
+        self.load_factor = -loads.total().force.z / (mass * STANDARD_GRAVITY);
+        // Spinning rotors resist being turned: M = −ω × H.
+        let rotors = DVec3::X * self.airframe.engine_momentum * self.engine.state().spool;
+        loads.add_moment(-state.angular_velocity.cross(rotors));
         if self.body.step(&loads, dt).is_err() {
             // A diverged state would poison the world; remove the aircraft.
             self.status = JetStatus::Destroyed;

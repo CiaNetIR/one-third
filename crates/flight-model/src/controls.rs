@@ -13,6 +13,10 @@ pub struct ControlInputs {
     pub airbrake: f64,
     /// Flap deployment in `0..=1`.
     pub flaps: f64,
+    /// Landing gear: selector position or extension in `0..=1`, 1 is down.
+    pub gear: f64,
+    /// Wheel brakes in `0..=1`.
+    pub brakes: f64,
 }
 
 impl ControlInputs {
@@ -30,6 +34,8 @@ impl ControlInputs {
             throttle: axis(self.throttle, 0.0),
             airbrake: axis(self.airbrake, 0.0),
             flaps: axis(self.flaps, 0.0),
+            gear: axis(self.gear, 0.0),
+            brakes: axis(self.brakes, 0.0),
         }
     }
 }

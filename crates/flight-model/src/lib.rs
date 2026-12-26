@@ -14,18 +14,22 @@
 mod aero;
 pub mod atmosphere;
 pub mod attitude;
+pub mod condensation;
 mod controls;
 mod error;
 mod fcs;
 mod forces;
+mod gear;
 mod model;
 mod state;
+pub mod tp1538;
 
-pub use aero::{Airframe, FighterAerodynamics};
+pub use aero::{Airframe, FighterAerodynamics, ground_effect};
 pub use controls::ControlInputs;
 pub use error::FlightModelError;
-pub use fcs::FlightControlSystem;
+pub use fcs::{Actuators, FlightControlSystem};
 pub use forces::{ForceAccumulator, Wrench};
+pub use gear::{GearLoads, LandingGear, Strut};
 pub use model::{
     AeroContext, AerodynamicsModel, FlightModel, MassProperties, NullAerodynamics, RigidBodyModel,
 };

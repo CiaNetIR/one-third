@@ -7,7 +7,7 @@ use combat::{
 use flight_model::{ControlInputs, EntityId, FlightState, atmosphere, attitude};
 use glam::DVec3;
 
-use crate::{Jet, JetStatus, Team, terrain};
+use crate::{Jet, JetStatus, Loadout, STRUCTURE, Team, terrain};
 
 const PLAYER: EntityId = EntityId(0);
 /// Hit sphere of an aircraft for gun rounds, in metres.
@@ -18,6 +18,10 @@ const BULLET_LIFE: f64 = 2.6;
 const FLARE_LIFE: f64 = 4.0;
 /// Pause between waves, in seconds.
 const INTERMISSION: f64 = 6.0;
+/// Height above ground at which a scramble meets its first wave, in metres.
+const SCRAMBLE_HEIGHT: f64 = 450.0;
+/// Time to rearm and refuel a parked aircraft, in seconds.
+const SERVICE_TIME: f64 = 5.0;
 /// Share of missile damage that the player takes.
 const PLAYER_ARMOUR: f64 = 0.36;
 
@@ -31,6 +35,8 @@ pub mod warning {
     pub const LOW_FUEL: u32 = 4;
     /// Leaving the combat area.
     pub const BOUNDARY: u32 = 8;
+    /// Low and slow with the landing gear up.
+    pub const GEAR: u32 = 16;
 }
 
 /// Player commands for one step.
@@ -53,6 +59,8 @@ pub struct PlayerInput {
 /// Mission progress.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Stage {
+    /// On the runway or climbing out; the first wave waits for the player.
+    Scramble,
     /// Bandits are in the air.
     Fighting,
     /// Waiting for the next wave; the value is the time left.
@@ -154,6 +162,20 @@ pub enum Event {
         /// Cause.
         kind: HitKind,
     },
+    /// The player's wheels met the ground.
+    Touchdown {
+        /// Contact point.
+        position: DVec3,
+        /// Vertical speed in m/s.
+        sink_rate: f64,
+    },
+    /// The player's landing gear started to move.
+    Gear {
+        /// Whether it extends.
+        down: bool,
+    },
+    /// The player's aircraft was rearmed and refuelled on the runway.
+    Serviced,
     /// A new wave arrived.
     Wave {
         /// Wave number, starting at 1.
@@ -206,6 +228,7 @@ pub struct World {
     time: f64,
     next_id: u32,
     rounds_fired: u32,
+    parked: f64,
     rng: Rng,
 }
 
@@ -233,9 +256,29 @@ impl World {
             time: 0.0,
             next_id: 1,
             rounds_fired: 0,
+            parked: 0.0,
             rng: Rng::new(seed ^ 0xA5A5),
         };
         world.spawn_wave();
+        world
+    }
+
+    /// Starts a mission on the runway of the airbase, engines idling.
+    ///
+    /// The first wave arrives once the player has climbed out.
+    pub fn scramble(seed: u32, difficulty: f64) -> Self {
+        let mut world = Self::with_player(Jet::parked(PLAYER, Team::Blue, seed), seed);
+        world.difficulty = difficulty.clamp(0.0, 1.0);
+        world
+    }
+
+    /// Starts a quiet world around an existing aircraft, which must have id 0.
+    pub fn with_player(player: Jet, seed: u32) -> Self {
+        let mut world = Self::new(seed, 0.0);
+        world.jets = vec![player];
+        world.events.clear();
+        world.stage = Stage::Scramble;
+        world.wave = 0;
         world
     }
 
@@ -349,10 +392,15 @@ impl World {
         }
         let state = player.state();
         let mut bits = 0;
+        let landing =
+            player.gear.is_down() && terrain::airbase::contains(state.position.x, state.position.y);
+        if player.on_ground() {
+            return bits;
+        }
         if player.air.angle_of_attack > 0.40 && player.air.true_airspeed < 150.0 {
             bits |= warning::STALL;
         }
-        if clearance(state, 4.5) < 40.0 {
+        if clearance(state, 4.5) < 40.0 && !landing && player.gear.extension() < 0.5 {
             bits |= warning::PULL_UP;
         }
         if player.fuel.remaining() < 0.15 * player.fuel.capacity() {
@@ -360,6 +408,13 @@ impl World {
         }
         if state.position.truncate().length() > terrain::WORLD_RADIUS * 1.15 {
             bits |= warning::BOUNDARY;
+        }
+        if player.gear.extension() < 0.5
+            && player.height() < 200.0
+            && player.air.true_airspeed < 105.0
+            && state.velocity.z > 0.0
+        {
+            bits |= warning::GEAR;
         }
         bits
     }
@@ -478,6 +533,8 @@ impl World {
             .filter(|jet| jet.is_alive())
             .map(|jet| (jet.id, jet.state().position));
         let jet = &mut self.jets[index];
+        let was_on_ground = jet.on_ground();
+        let gear_command = jet.controls.gear;
         jet.controls = commands.controls;
         jet.step(dt);
         jet.missile_cooldown -= dt;
@@ -498,8 +555,10 @@ impl World {
             self.release_flares(index);
         }
 
-        let ground = terrain::surface(state.position.x, state.position.y);
-        if state.altitude() <= ground + 1.5 {
+        if index == 0 {
+            self.ground_events(was_on_ground, gear_command, dt);
+        }
+        if self.jets[index].struck_ground() {
             let id = self.jets[index].id;
             self.kill(index, id, HitKind::Ground);
         }
@@ -509,6 +568,37 @@ impl World {
             if jet.structure < 60.0 || jet.missiles_left() == 0 {
                 jet.service(100.0);
             }
+        }
+    }
+
+    /// Raises touchdown and gear events and services a parked aircraft.
+    fn ground_events(&mut self, was_on_ground: bool, gear_before: f64, dt: f64) {
+        let jet = &mut self.jets[0];
+        let state = *jet.state();
+        if (jet.controls.gear > 0.5) != (gear_before > 0.5) && !jet.on_ground() {
+            self.events.push(Event::Gear {
+                down: jet.controls.gear > 0.5,
+            });
+        }
+        // Struts skip on hard landings; one screech per touchdown is enough.
+        if jet.on_ground() && !was_on_ground && jet.air.true_airspeed > 20.0 {
+            self.events.push(Event::Touchdown {
+                position: state.position + DVec3::Z * jet.height(),
+                sink_rate: jet.gear.loads().sink_rate,
+            });
+        }
+        let stopped = jet.on_ground() && state.velocity.length() < 1.5;
+        self.parked = if stopped { self.parked + dt } else { 0.0 };
+        let used = jet.structure < STRUCTURE
+            || jet.gun.remaining() < Loadout::PLAYER.rounds
+            || jet.infrared < Loadout::PLAYER.infrared
+            || jet.radar < Loadout::PLAYER.radar;
+        if self.parked > SERVICE_TIME && used {
+            jet.service(STRUCTURE);
+            jet.gun
+                .reload(Loadout::PLAYER.rounds, Loadout::PLAYER.rounds);
+            self.parked = 0.0;
+            self.events.push(Event::Serviced);
         }
     }
 
@@ -837,6 +927,11 @@ impl World {
 
     fn step_stage(&mut self, dt: f64) {
         self.stage = match self.stage {
+            Stage::Scramble if self.player().height() > SCRAMBLE_HEIGHT => {
+                self.spawn_wave();
+                Stage::Fighting
+            }
+            Stage::Scramble => Stage::Scramble,
             Stage::Fighting if self.bandits_left() == 0 => {
                 self.score += 100 * self.wave;
                 Stage::Intermission(INTERMISSION)

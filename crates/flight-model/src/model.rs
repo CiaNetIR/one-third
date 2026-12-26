@@ -14,6 +14,10 @@ pub struct AeroContext<'a> {
     pub air: &'a AirData,
     /// Sanitised pilot or autopilot commands.
     pub controls: &'a ControlInputs,
+    /// Height of the wing above the ground in metres, for ground effect.
+    ///
+    /// Use infinity away from the ground.
+    pub height: f64,
 }
 
 /// Converts flight conditions into aerodynamic loads.

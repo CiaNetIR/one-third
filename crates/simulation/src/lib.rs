@@ -10,5 +10,5 @@ pub mod terrain;
 mod jet;
 mod world;
 
-pub use jet::{Jet, JetStatus, Loadout, STRUCTURE, Team};
+pub use jet::{Jet, JetStatus, Loadout, MAX_SINK_RATE, STRUCTURE, Team};
 pub use world::{Bullet, Event, Flare, HitKind, PlayerInput, RadarWarning, Stage, World, warning};

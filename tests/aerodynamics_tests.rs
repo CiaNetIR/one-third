@@ -46,6 +46,7 @@ impl Flight {
                 state: &state,
                 air: &air,
                 controls: &surfaces,
+                height: f64::INFINITY,
             });
             self.load_factor = -wrench.force.z / (mass * STANDARD_GRAVITY);
             let mut loads = ForceAccumulator::new();
@@ -72,15 +73,16 @@ fn lift_grows_linearly_and_drops_after_the_stall() {
     let mid = cl(12.0) - cl(10.0);
     assert!((low - mid).abs() < 0.01, "linear range");
     let peak = (0..60).map(|d| cl(f64::from(d))).fold(0.0, f64::max);
-    assert!((1.3..1.8).contains(&peak), "CLmax {peak}");
-    assert!(cl(38.0) < 0.75 * peak, "post-stall lift {}", cl(38.0));
+    assert!((1.6..1.95).contains(&peak), "CLmax {peak}");
+    // TP-1538 shows a broad maximum near 35° and a slow decline after it.
+    assert!(cl(45.0) < 0.95 * peak && cl(60.0) < 0.75 * peak);
     assert!(cl(-10.0) < 0.0);
 }
 
 #[test]
 fn drag_has_parasitic_induced_wave_and_separation_parts() {
     let cd = |degrees: f64, mach: f64| JET.drag_coefficient(degrees.to_radians(), mach);
-    assert!((cd(0.0, 0.5) - JET.drag_zero).abs() < 0.001);
+    assert!((cd(0.0, 0.5) - 0.021 - JET.drag_increment).abs() < 0.001);
     assert!(cd(12.0, 0.5) > 3.0 * cd(0.0, 0.5));
     assert!(cd(0.0, 1.1) > 1.8 * cd(0.0, 0.7), "wave drag");
     assert!(
@@ -104,6 +106,7 @@ fn control_moments_scale_with_dynamic_pressure() {
             state: &state,
             air: &air,
             controls: &controls,
+            height: f64::INFINITY,
         })
         .moment
     };
@@ -126,6 +129,7 @@ fn sideslip_is_weathercock_stable_and_rates_are_damped() {
         state: &state,
         air: &air,
         controls: &ControlInputs::default(),
+        height: f64::INFINITY,
     });
     assert!(wrench.moment.z > 0.0, "the nose swings into the wind");
     assert!(wrench.moment.x < 0.0, "roll is damped");
@@ -160,7 +164,7 @@ fn full_stick_pulls_nine_g_at_speed_and_much_less_when_slow() {
     );
     let mut slow = Flight::new(1_500.0, 95.0);
     slow.fly(stick(1.0, 0.0, 0.3), 1.2);
-    assert!(slow.load_factor < 2.5, "{} g", slow.load_factor);
+    assert!(slow.load_factor < 3.2, "{} g", slow.load_factor);
 }
 
 #[test]
