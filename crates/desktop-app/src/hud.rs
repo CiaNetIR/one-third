@@ -314,7 +314,18 @@ fn guides(canvas: &mut Canvas, session: &Session, eye: &Eye, size: Vec2, s: f32)
         } else {
             format!("{name} • {range:.0} کیلومتر")
         };
-        let place = at - vec2(0.0, 45.0 * s);
+        let mut place = at - vec2(0.0, 45.0 * s);
+        // Keep landmark callouts clear of the weapon and fuel panel.
+        let panel = session
+            .touch
+            .map_or(size - Vec2::splat(36.0 * s), |margins| {
+                vec2(size.x - margins.right * size.y - 36.0 * s, 316.0 * s)
+            });
+        let panel_low = panel - vec2(310.0, 190.0) * s;
+        if place.x > panel_low.x - 40.0 * s && place.y > panel_low.y - 30.0 * s {
+            place.x = panel_low.x - 180.0 * s;
+            place.y = place.y.min(panel_low.y - 36.0 * s);
+        }
         canvas.text(place, 13.0 * s, Align::Centre, color, &text);
     };
     let airport = nearest_airport(own.x, own.y);

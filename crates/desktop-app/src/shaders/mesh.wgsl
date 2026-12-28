@@ -51,7 +51,8 @@ struct IIn { @location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) u
     o.normal = to;
     o.ao = 1.0;
     // Fade with the dither pattern where it takes over from the mesh.
-    o.extra = vec4f(0.0, 1.0 - smoothstep(380.0, 440.0, length(base)), 0.0, 0.0);
+    // Cards now stand in for every tree, near and far.
+    o.extra = vec4f(0.0, 0.0, 0.0, 0.0);
     o.clip = g.view_proj * vec4f(bend_rigid(base, o.rel), 1.0);
     return o;
 }

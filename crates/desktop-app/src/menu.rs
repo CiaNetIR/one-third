@@ -294,9 +294,9 @@ impl Screen {
         let edge = (right - WIDE - 48.0) * s;
         canvas.bar(vec2(edge, 0.0), extent, [0.0, 0.012, 0.03, 0.60]);
         canvas.bar(
-            vec2(edge - 3.0 * s, 0.0),
+            vec2(edge - 1.0 * s, 0.0),
             vec2(edge, extent.y),
-            [1.0, 0.66, 0.2, 0.55],
+            [0.55, 0.70, 0.82, 0.45],
         );
         let at = |x: f32, y: f32| vec2(right - x, y - raise) * s;
         let (title, note) = match self.page {
@@ -483,7 +483,7 @@ impl Screen {
         let extent = vec2(size.0 as f32, size.1 as f32);
         let (s, _) = self.scale(extent);
         let faint: Color = [0.80, 0.88, 1.0, 0.78];
-        canvas.bar(Vec2::ZERO, extent, [0.0, 0.01, 0.03, 0.62]);
+        canvas.bar(Vec2::ZERO, extent, [0.01, 0.02, 0.04, 0.55]);
         let top = if self.touch.is_some() { 60.0 } else { 80.0 };
         let right = self.scale(extent).1;
         let at = |x: f32, y: f32| vec2(right - x, y) * s;
@@ -502,25 +502,6 @@ impl Screen {
             AMBER,
             "AIR DOMINION — فرمانروای آسمان  •  ۳۴ هواپیما",
         );
-        // Small vector icons: a hangar roof and a jet silhouette.
-        let icon = at(470.0, top + 10.0);
-        let k = s;
-        canvas.path(
-            &[
-                icon + vec2(0.0, 26.0) * k,
-                icon + vec2(22.0, 0.0) * k,
-                icon + vec2(44.0, 26.0) * k,
-            ],
-            3.0 * k,
-            AMBER,
-        );
-        canvas.frame(
-            icon + vec2(4.0, 26.0) * k,
-            icon + vec2(40.0, 48.0) * k,
-            3.0 * k,
-            AMBER,
-        );
-
         let first = self.hangar_first();
         for row in 0..HANGAR_ROWS {
             let index = first + row;
@@ -572,13 +553,13 @@ impl Screen {
         canvas.bar(
             vec2(card_left, card_top) * s,
             vec2(card_right, card_top + 620.0) * s,
-            [0.02, 0.05, 0.10, 0.82],
+            [0.015, 0.03, 0.055, 0.72],
         );
         canvas.frame(
             vec2(card_left, card_top) * s,
             vec2(card_right, card_top + 620.0) * s,
-            2.0 * s,
-            [1.0, 0.66, 0.2, 0.5],
+            1.0 * s,
+            [0.55, 0.68, 0.78, 0.35],
         );
         let rx = (card_right - 28.0) * s;
         canvas.weight = 0.15;
@@ -611,7 +592,7 @@ impl Screen {
             (
                 "سرعت بیشینه",
                 format!(
-                    "ماخ {:.1}  (حدود {} کیلومتر بر ساعت)",
+                    "ماخ {:.1} • {} کیلومتر/ساعت",
                     plane.max_mach,
                     persian_number(kmh.round() as usize)
                 ),
@@ -674,7 +655,7 @@ impl Screen {
                 },
             );
             canvas.text(
-                (low + ext * 0.5 + vec2(0.0, 15.0)) * s,
+                (low + ext * 0.5 - vec2(0.0, 10.5)) * s,
                 21.0 * s,
                 Align::Centre,
                 WHITE,

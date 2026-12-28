@@ -56,6 +56,9 @@ struct Look {
     wheel: Vec3,
     /// Exit of the right nozzle and its radius.
     nozzle: (Vec3, f32),
+    /// Underwing stations of the carried missiles, right side; empty when the
+    /// aircraft carries its weapons in internal bays.
+    pylons: &'static [Vec3],
 }
 
 const FIGHTER: Look = Look {
@@ -66,6 +69,12 @@ const FIGHTER: Look = Look {
     tip: vec3(6.3, -0.05, 4.2),
     wheel: vec3(1.85, -2.4, 0.85),
     nozzle: (vec3(0.95, 0.06, 9.0), 0.52),
+    pylons: &[
+        vec3(4.52, -0.72, 2.4),
+        vec3(4.88, -0.72, 2.4),
+        vec3(2.82, -0.72, 1.0),
+        vec3(3.18, -0.72, 1.0),
+    ],
 };
 const BANDIT: Look = Look {
     model: ModelId::Bandit,
@@ -81,6 +90,7 @@ const AIRLINER: Look = Look {
     tip: vec3(17.0, 0.7, 6.4),
     wheel: vec3(3.8, -3.6, 1.2),
     nozzle: (vec3(5.75, -1.75, 1.4), 0.55),
+    pylons: &[],
 };
 const SPACECRAFT: Look = Look {
     model: ModelId::Spacecraft,
@@ -90,6 +100,7 @@ const SPACECRAFT: Look = Look {
     tip: vec3(7.4, -0.5, 6.0),
     wheel: vec3(2.3, -2.9, 1.1),
     nozzle: (vec3(0.95, 0.12, 8.0), 0.60),
+    pylons: &[],
 };
 
 const F14: Look = Look {
@@ -97,13 +108,21 @@ const F14: Look = Look {
     chase: (4.0, 20.0),
     orbit: 21.0,
     tip: vec3(9.6, 0.15, 1.3),
-    nozzle: (vec3(1.05, 0.0, 9.7), 0.55),
+    nozzle: (vec3(1.05, 0.0, -0.1), 0.55),
+    // Under the fixed wing gloves, flush with the lower skin.
+    pylons: &[
+        vec3(3.1, -0.24, -9.0),
+        vec3(4.3, -0.20, -9.4),
+        vec3(3.1, -0.24, -8.2),
+        vec3(4.3, -0.20, -8.6),
+    ],
     ..FIGHTER
 };
 const F22: Look = Look {
     model: ModelId::F22,
     tip: vec3(6.8, 0.0, 2.4),
-    nozzle: (vec3(0.85, 0.0, 8.3), 0.5),
+    nozzle: (vec3(0.85, 0.0, -1.5), 0.5),
+    pylons: &[],
     ..FIGHTER
 };
 const SU57: Look = Look {
@@ -111,7 +130,13 @@ const SU57: Look = Look {
     chase: (4.2, 21.0),
     orbit: 22.0,
     tip: vec3(7.0, 0.0, 2.6),
-    nozzle: (vec3(1.35, -0.25, 8.3), 0.58),
+    nozzle: (vec3(1.35, -0.25, -1.5), 0.58),
+    pylons: &[
+        vec3(3.6, -0.36, -12.0),
+        vec3(4.7, -0.32, -12.6),
+        vec3(3.6, -0.36, -11.0),
+        vec3(4.7, -0.32, -11.6),
+    ],
     ..FIGHTER
 };
 const B2: Look = Look {
@@ -120,7 +145,8 @@ const B2: Look = Look {
     chase: (7.0, 42.0),
     orbit: 40.0,
     tip: vec3(26.2, 0.0, 7.9),
-    nozzle: (vec3(3.4, 0.6, 7.2), 0.5),
+    nozzle: (vec3(3.4, 0.62, -2.6), 0.5),
+    pylons: &[],
     ..FIGHTER
 };
 const SR71: Look = Look {
@@ -128,7 +154,8 @@ const SR71: Look = Look {
     chase: (5.5, 30.0),
     orbit: 30.0,
     tip: vec3(8.4, -0.05, 10.0),
-    nozzle: (vec3(3.0, -0.1, 14.8), 0.72),
+    nozzle: (vec3(3.0, -0.1, 5.0), 0.72),
+    pylons: &[],
     ..FIGHTER
 };
 const X99: Look = Look {
@@ -136,7 +163,8 @@ const X99: Look = Look {
     chase: (4.4, 22.0),
     orbit: 23.0,
     tip: vec3(7.6, -0.05, 3.2),
-    nozzle: (vec3(1.05, -0.55, 8.8), 0.6),
+    nozzle: (vec3(1.05, -0.55, -1.0), 0.6),
+    pylons: &[],
     ..FIGHTER
 };
 
@@ -673,14 +701,14 @@ impl Session {
                         trails.push((
                             key + 5,
                             Trail::Exhaust,
-                            spot(0.0, 0.1, 14.0),
+                            spot(0.0, nozzle_of(jet).y, nozzle_of(jet).z),
                             velocity,
                             reheat,
                         ));
                         let nozzle = look(jet).nozzle.0;
                         for side in [-1.0, 1.0] {
                             embers
-                                .push((spot(side * nozzle.x, nozzle.y, nozzle.z + 1.0), velocity));
+                                .push((spot(side * nozzle.x, nozzle.y, nozzle.z + 0.15), velocity));
                         }
                     }
                     let hurt = 1.0 - (jet.structure / 55.0) as f32;
@@ -953,7 +981,7 @@ impl Session {
             let at = |p: Vec3| position + (rotation * p).as_dvec3();
             if !(own && inside) {
                 if jet.craft == Craft::Fighter && blue {
-                    for (model, position) in stores(jet) {
+                    for (model, position) in stores(jet, look) {
                         draws.push(Draw {
                             model,
                             position: at(position),
@@ -988,7 +1016,7 @@ impl Session {
                 }
                 if reheat > 0.1 {
                     flashes.push(Flash {
-                        position: at(vec3(0.0, 0.0, nozzle.z + 2.6)),
+                        position: at(vec3(0.0, nozzle.y, nozzle.z + 1.2)),
                         radius: 24.0,
                         color: vec3(1.0, 0.52, 0.26) * 26.0 * reheat as f32,
                     });
@@ -1203,17 +1231,27 @@ fn plume_light(reheat: f32, rocket: bool) -> f32 {
 }
 
 /// Missiles still on the rails, in the frame of the player model.
-fn stores(jet: &Jet) -> Vec<(ModelId, Vec3)> {
-    let station = |model, count: u32, outer: f32, inner: f32, z: f32| {
-        (0..count.min(4)).map(move |i| {
+fn nozzle_of(jet: &Jet) -> Vec3 {
+    look(jet).nozzle.0
+}
+
+/// Carried missiles on the underwing stations of this aircraft.
+fn stores(jet: &Jet, look: &Look) -> Vec<(ModelId, Vec3)> {
+    let stations = look.pylons;
+    if stations.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut place = |model: ModelId, count: u32, first: usize| {
+        for i in 0..count.min(4) as usize {
+            let station = stations[(first + i / 2).min(stations.len() - 1)];
             let side = if i % 2 == 1 { 1.0 } else { -1.0 };
-            let x = if i < 2 { inner } else { outer };
-            (model, vec3(side * x, -0.72, z))
-        })
+            out.push((model, vec3(side * station.x, station.y, station.z)));
+        }
     };
-    station(ModelId::Missile, jet.infrared, 4.88, 4.52, 2.4)
-        .chain(station(ModelId::RadarMissile, jet.radar, 3.18, 2.82, 1.0))
-        .collect()
+    place(ModelId::Missile, jet.infrared, 0);
+    place(ModelId::RadarMissile, jet.radar, 2);
+    out
 }
 
 /// Deflections of the movable parts.

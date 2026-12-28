@@ -1437,40 +1437,10 @@ impl Renderer {
                     let rel = (tree.position - camera).as_vec3();
                     let d = rel.length();
                     let size = model.radius * tree.scale;
-                    let seen = frustum.sees(rel + Vec3::Y * size * 0.5, size);
-                    if d > 380.0 && seen {
+                    // Every nearby tree is a lightweight camera-facing card.
+                    if d <= 440.0 && frustum.sees(rel + Vec3::Y * size * 0.5, size) {
                         cards[kind].push(tree.packed());
                         self.stats.trees += 1;
-                    }
-                    if d > 440.0 {
-                        continue;
-                    }
-                    let matrix = Mat4::from_scale_rotation_translation(
-                        Vec3::splat(tree.scale),
-                        Quat::from_rotation_y(tree.yaw),
-                        rel,
-                    );
-                    // Levels cross-fade with a dither pattern.
-                    let fade = |start: f32, end: f32| ((d - start) / (end - start)).clamp(0.0, 1.0);
-                    let near_level = fade(75.0, 95.0);
-                    for (index, part) in model.parts.iter().enumerate() {
-                        let bin = model.first + index;
-                        let hidden = match part.level {
-                            0 => near_level,
-                            1 => fade(380.0, 440.0).max(if d < 75.0 { 1.0 } else { 0.0 }),
-                            _ => 1.0,
-                        };
-                        let instance = Instance::new(matrix, [0.0, hidden, 0.0, 1.0]);
-                        if seen && hidden < 1.0 {
-                            self.bins[0][bin].push(instance);
-                            self.stats.trees += u32::from(part.kind == MaterialKind::Leaf);
-                        }
-                        if part.level == 1 && d < 330.0 {
-                            self.bins[2][bin].push(instance);
-                            if d < 60.0 {
-                                self.bins[1][bin].push(instance);
-                            }
-                        }
                     }
                 }
             }
@@ -1485,12 +1455,13 @@ impl Renderer {
 
     /// Districts in view with the number of buildings to draw, and those that
     /// cast shadows close by.
+    #[allow(unreachable_code, unused_variables)]
     fn collect_houses(&mut self, camera: DVec3, frustum: &Frustum) -> [Vec<((i32, i32), u32)>; 3] {
         let range = self.detail.cities;
-        let mut out = [Vec::new(), Vec::new(), Vec::new()];
-        if camera.y - self.ground_below(camera) > range {
-            return out;
-        }
+        let out = [Vec::new(), Vec::new(), Vec::new()];
+        // City houses stay off for now: clean terrain, airfields and landmarks.
+        let _ = (camera, frustum);
+        return out;
         for key in self.streamer.districts(camera, range) {
             let Some(district) = self.districts.get(&key).filter(|d| d.count > 0) else {
                 continue;

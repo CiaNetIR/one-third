@@ -238,7 +238,8 @@ pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
         ],
         _ => Vec::new(),
     };
-    let top = 26.0 * scale;
+    // Below the compass heading box, which ends near 96 px.
+    let top = 112.0 * scale;
     let height = 34.0 * scale * lines.len() as f32 + 12.0 * scale;
     canvas.bar(
         vec2(w * 0.5 - 330.0 * scale, top),

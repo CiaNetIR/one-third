@@ -169,7 +169,8 @@ fn streets(world: vec2f, pixel: f32, grain: f32) -> vec3f {
     let grass = mix(vec3f(0.100, 0.130, 0.040), vec3f(0.185, 0.175, 0.075), smoothstep(0.38, 0.66, mid.g)) * (0.5 + 0.55 * near.g + 0.6 * fine.b) * stripes;
     let town = city_weight(world.xz);
     let paved = smoothstep(0.42, 0.72, town + (mid.b - 0.5) * 0.12) * (1.0 - smoothstep(0.10, 0.25, slope)) * smoothstep(0.5, 2.0, world.y);
-    if (paved > 0.0) { albedo = mix(albedo, streets(world.xz, pixel, grain), paved); }
+    // City blocks are off for now, so the ground stays open terrain.
+    _ = paved;
     albedo = mix(albedo, mix(arid, grass, 0.35 + 0.65 * lush), lawn);
 
     // Relief from the same noise, in world space.

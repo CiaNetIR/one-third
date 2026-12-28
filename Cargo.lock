@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "aircraft-systems"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "flight-model",
  "glam",
@@ -115,7 +115,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "audio"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "glam",
 ]
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "combat"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aircraft-systems",
  "flight-model",
@@ -471,7 +471,7 @@ checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
 
 [[package]]
 name = "desktop-app"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aircraft-systems",
  "audio",
@@ -585,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "flight-model"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "glam",
 ]
@@ -902,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "integration-tests"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aircraft-systems",
  "combat",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "ios-app"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "audio",
  "desktop-app",
@@ -1837,7 +1837,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "renderer"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "bytemuck",
  "flight-model",
@@ -2009,7 +2009,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "simulation"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aircraft-systems",
  "combat",
@@ -2215,7 +2215,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aircraft-systems",
  "combat",
@@ -2474,7 +2474,7 @@ dependencies = [
 
 [[package]]
 name = "web-bindings"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aircraft-systems",
  "audio",
