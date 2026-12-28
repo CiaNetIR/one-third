@@ -92,7 +92,74 @@ const SPACECRAFT: Look = Look {
     nozzle: (vec3(0.95, 0.12, 8.0), 0.60),
 };
 
+const F14: Look = Look {
+    model: ModelId::F14,
+    chase: (4.0, 20.0),
+    orbit: 21.0,
+    tip: vec3(9.6, 0.15, 1.3),
+    nozzle: (vec3(1.05, 0.0, 9.7), 0.55),
+    ..FIGHTER
+};
+const F22: Look = Look {
+    model: ModelId::F22,
+    tip: vec3(6.8, 0.0, 2.4),
+    nozzle: (vec3(0.85, 0.0, 8.3), 0.5),
+    ..FIGHTER
+};
+const SU57: Look = Look {
+    model: ModelId::Su57,
+    chase: (4.2, 21.0),
+    orbit: 22.0,
+    tip: vec3(7.0, 0.0, 2.6),
+    nozzle: (vec3(1.35, -0.25, 8.3), 0.58),
+    ..FIGHTER
+};
+const B2: Look = Look {
+    model: ModelId::B2,
+    eye: vec3(0.0, 1.6, -4.0),
+    chase: (7.0, 42.0),
+    orbit: 40.0,
+    tip: vec3(26.2, 0.0, 7.9),
+    nozzle: (vec3(3.4, 0.6, 7.2), 0.5),
+    ..FIGHTER
+};
+const SR71: Look = Look {
+    model: ModelId::Sr71,
+    chase: (5.5, 30.0),
+    orbit: 30.0,
+    tip: vec3(8.4, -0.05, 10.0),
+    nozzle: (vec3(3.0, -0.1, 14.8), 0.72),
+    ..FIGHTER
+};
+const X99: Look = Look {
+    model: ModelId::X99,
+    chase: (4.4, 22.0),
+    orbit: 23.0,
+    tip: vec3(7.6, -0.05, 3.2),
+    nozzle: (vec3(1.05, -0.55, 8.8), 0.6),
+    ..FIGHTER
+};
+
+/// Dedicated model of a hangar aircraft; the others fly the current fighter
+/// and are marked as queued in the hangar.
+fn fleet_look(index: usize) -> Option<&'static Look> {
+    match simulation::fleet::aircraft(index).model? {
+        "f14_tomcat" => Some(&F14),
+        "f22_raptor" => Some(&F22),
+        "su57_felon" => Some(&SU57),
+        "b2_spirit" => Some(&B2),
+        "sr71_blackbird" => Some(&SR71),
+        "x99_phantom" => Some(&X99),
+        _ => None,
+    }
+}
+
 fn look(jet: &Jet) -> &'static Look {
+    if jet.team == Team::Blue {
+        if let Some(look) = jet.fleet.and_then(fleet_look) {
+            return look;
+        }
+    }
     match (jet.craft, jet.team) {
         (Craft::Airliner, _) => &AIRLINER,
         (Craft::Spacecraft, _) => &SPACECRAFT,
@@ -138,6 +205,12 @@ pub(crate) struct Session {
     pub(crate) flyby: DVec3,
     last_eye: Eye,
     time: f64,
+    /// Challenge of the chosen mode, if it is one.
+    pub(crate) challenge: Option<crate::challenge::Challenge>,
+    /// Airport of the flight, for challenges.
+    airport: &'static simulation::iran::Airport,
+    /// Best race time so far, kept between flights.
+    best_race: Option<f64>,
 }
 
 /// Rotation of a camera that looks along a direction.
@@ -178,16 +251,22 @@ impl Session {
             world.shift_start(70.0 * slot, 0.0);
             Start::Runway
         };
-        Self::with_world(world, start)
+        let mut session = Self::with_world(world, start);
+        session.airport = mission.airport();
+        session.challenge = crate::challenge::Challenge::new(mission.mode, mission.airport());
+        session
     }
 
     /// Shows the chosen aircraft at the chosen place, behind the menu.
     pub(crate) fn preview(mission: &Mission, seed: u32) -> Self {
-        let world = if mission.in_orbit() {
+        let mut world = if mission.in_orbit() {
             World::orbit(seed)
         } else {
             World::free(mission.craft(), mission.airport(), seed)
         };
+        if let Some(index) = mission.fleet() {
+            world.fit_aircraft(index);
+        }
         let gear = !mission.in_orbit();
         let mut session = Self::with_world(world, Start::Demo);
         session.gear_down = gear;
@@ -238,6 +317,9 @@ impl Session {
                 fov: 0.92,
             },
             time: 0.0,
+            challenge: None,
+            airport: &simulation::iran::AIRPORTS[0],
+            best_race: None,
         };
         if start == Start::Runway {
             let airport = iran::nearest_airport(state.position.x, state.position.y);
@@ -245,6 +327,41 @@ impl Session {
             session.say(&text, GREEN);
         }
         session
+    }
+
+    /// Advances the challenge of the mode.
+    fn advance_challenge(&mut self, drop: bool, dt: f64) {
+        let airport = self.airport;
+        let player = self.world.player();
+        let state = *player.state();
+        let (on_ground, height) = (player.on_ground(), player.height());
+        let (mach, altitude) = (player.air.mach, state.altitude());
+        let Some(challenge) = &mut self.challenge else {
+            return;
+        };
+        challenge.fly(state.position, dt);
+        if drop {
+            challenge.drop_bomb(state.position, state.velocity);
+        }
+        challenge.bombs_step(dt);
+        challenge.airborne(on_ground, height);
+        challenge.record(mach, altitude);
+        if challenge.mode == crate::mission::Mode::Race && challenge.done {
+            let best = challenge.best;
+            self.best_race = match (self.best_race, best) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            if let Some(challenge) = &mut self.challenge {
+                challenge.best = self.best_race;
+            }
+        }
+        let _ = airport;
+    }
+
+    /// Airport of the flight.
+    pub(crate) fn airport(&self) -> &'static simulation::iran::Airport {
+        self.airport
     }
 
     /// Shows a message about the network.
@@ -321,6 +438,7 @@ impl Session {
             input.drive.lights = false;
             input.drive.next = false;
         }
+        self.advance_challenge(controls.missile, dt);
         let step = dt as f32;
         self.effects.step(step);
         let mut events = self.world.drain_events();
@@ -448,6 +566,10 @@ impl Session {
                 position,
                 sink_rate,
             } => {
+                let airport = self.airport;
+                if let Some(challenge) = &mut self.challenge {
+                    challenge.touchdown(sink_rate, position, airport);
+                }
                 play(Shot::Screech, position, 0.8);
                 self.shake = (self.shake + 0.12 * sink_rate as f32).min(1.0);
                 let (at, rotation) = self.pose(self.world.player());
@@ -908,6 +1030,9 @@ impl Session {
         let mut overlay = Canvas::new();
         if show_hud && self.start != Start::Demo {
             hud::draw(&mut overlay, self, size);
+        }
+        if show_hud && self.start != Start::Demo {
+            crate::challenge_hud::draw(&mut overlay, self, size);
         }
         let focus = if inside {
             (400.0, 1.6 * scale)

@@ -292,6 +292,8 @@ pub struct World {
     warp: f64,
     /// Whether light speed left the craft faster than normal flight.
     warp_settling: bool,
+    /// Hangar aircraft of the player, if one was chosen.
+    fleet: Option<usize>,
     rng: Rng,
 }
 
@@ -328,6 +330,7 @@ impl World {
             warp_on: false,
             warp: 0.0,
             warp_settling: false,
+            fleet: None,
             rng: Rng::new(seed ^ 0xA5A5),
         };
         world.spawn_wave();
@@ -672,6 +675,19 @@ impl World {
     /// Hands the player's aircraft to a computer pilot, for the menu backdrop.
     pub fn set_autopilot(&mut self, enabled: bool) {
         self.autopilot = enabled;
+    }
+
+    /// Flies the player in a hangar aircraft.
+    pub fn fit_aircraft(&mut self, index: usize) {
+        if self.jets[0].craft == Craft::Fighter {
+            self.jets[0].fit_aircraft(index);
+            self.fleet = Some(index);
+        }
+    }
+
+    /// Hangar aircraft of the player, if one was chosen.
+    pub fn fleet(&self) -> Option<usize> {
+        self.fleet
     }
 
     /// The player's aircraft.

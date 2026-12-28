@@ -49,10 +49,16 @@ pub(crate) enum ModelId {
     Persepolis,
     Mosque,
     Harbour,
+    F14,
+    F22,
+    Su57,
+    B2,
+    Sr71,
+    X99,
     TreePine,
 }
 
-pub(crate) const MODEL_NAMES: [&str; 22] = [
+pub(crate) const MODEL_NAMES: [&str; 28] = [
     "player_jet",
     "bandit_jet",
     "missile",
@@ -72,6 +78,12 @@ pub(crate) const MODEL_NAMES: [&str; 22] = [
     "persepolis",
     "mosque",
     "bushehr_harbour",
+    "f14_tomcat",
+    "f22_raptor",
+    "su57_felon",
+    "b2_spirit",
+    "sr71_blackbird",
+    "x99_phantom",
     TREE_MODELS[0],
     TREE_MODELS[1],
     TREE_MODELS[2],

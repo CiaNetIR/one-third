@@ -6,7 +6,7 @@ use crate::gpu::{self, Bind, Recipe, Stream};
 use crate::overlay::{AMBER, Align, Canvas, Color, Ink, WHITE};
 use crate::text;
 
-const TITLE: &str = "AIR DOMINION | فرمانروایی آسمان";
+const TITLE: &str = "AIR DOMINION | فرمانروای آسمان";
 const MAKER: &str = "ساخته‌شده توسط سیانت — cianet.ir";
 const SOURCE: &str = "گیت‌هاب: github.com/CiaNetIR/one-third";
 
@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn the_picture_names_the_game_the_maker_and_the_source() {
-        assert_eq!(TITLE, "AIR DOMINION | فرمانروایی آسمان");
+        assert_eq!(TITLE, "AIR DOMINION | فرمانروای آسمان");
         assert_eq!(MAKER, "ساخته‌شده توسط سیانت — cianet.ir");
         assert_eq!(SOURCE, "گیت‌هاب: github.com/CiaNetIR/one-third");
         for size in [(1_920, 1_080), (2_556, 1_179), (1_024, 768)] {

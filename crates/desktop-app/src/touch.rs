@@ -549,6 +549,25 @@ impl Flow {
     fn choose(&mut self, choice: Choice, by: i32) {
         match choice {
             Choice::Start => self.start(),
+            Choice::Hangar => {
+                if let Some(screen) = &mut self.menu {
+                    screen.page = Page::Hangar;
+                    screen.hangar = self.settings.mission.fleet().unwrap_or(4);
+                }
+            }
+            Choice::Back => {
+                if let Some(screen) = &mut self.menu {
+                    screen.page = Page::Main;
+                }
+            }
+            Choice::Pick => {
+                let index = self.menu.map_or(4, |screen| screen.hangar);
+                self.settings.mission.choose_aircraft(index);
+                self.session = Session::preview(&self.settings.mission, self.seed);
+                if let Some(screen) = &mut self.menu {
+                    screen.page = Page::Main;
+                }
+            }
             Choice::Lan => self.lobby.enter(),
             Choice::Resume => self.menu = None,
             // An app on a phone does not close itself.

@@ -378,7 +378,7 @@ mod tests {
     #[test]
     fn latin_text_stays_from_left_to_right() {
         assert_eq!(visual_runs("AIR DOMINION"), [("AIR DOMINION", false)]);
-        let runs = visual_runs("AIR DOMINION | فرمانروایی آسمان");
+        let runs = visual_runs("AIR DOMINION | فرمانروای آسمان");
         assert_eq!(runs.last(), Some(&("AIR DOMINION", false)));
     }
 

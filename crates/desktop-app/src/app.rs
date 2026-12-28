@@ -27,7 +27,7 @@ use crate::render::{Detail, Renderer};
 use crate::sound::Sound;
 use crate::splash::Splash;
 
-const TITLE: &str = "AIR DOMINION | فرمانروایی آسمان";
+const TITLE: &str = "AIR DOMINION | فرمانروای آسمان";
 /// Shortest time that the title is shown, in seconds.
 const TITLE_TIME: f32 = 2.5;
 
@@ -222,6 +222,28 @@ impl App {
     fn choose(&mut self, choice: Choice, by: i32, event_loop: &ActiveEventLoop) {
         match choice {
             Choice::Start => {}
+            Choice::Hangar => {
+                if let Some(screen) = &mut self.menu {
+                    screen.page = Page::Hangar;
+                    screen.hangar = self.settings.mission.fleet().unwrap_or(4);
+                }
+                return;
+            }
+            Choice::Back => {
+                if let Some(screen) = &mut self.menu {
+                    screen.page = Page::Main;
+                }
+                return;
+            }
+            Choice::Pick => {
+                let index = self.menu.map_or(4, |screen| screen.hangar);
+                self.settings.mission.choose_aircraft(index);
+                self.session = Session::preview(&self.settings.mission, self.options.seed);
+                if let Some(screen) = &mut self.menu {
+                    screen.page = Page::Main;
+                }
+                return;
+            }
             Choice::Lan => return self.lobby.enter(),
             Choice::ToMain => {
                 self.lobby.leave();

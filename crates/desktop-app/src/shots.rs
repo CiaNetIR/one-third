@@ -78,6 +78,19 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
                 | "terminal"
         );
         let mut frame = session.frame(options.size, !plain);
+        if options.scene == "hangar" {
+            let settings = Settings {
+                difficulty: 1,
+                scale: 1.0,
+                mission: Mission {
+                    fleet: Some(33),
+                    ..Mission::default()
+                },
+            };
+            let mut screen = Screen::new(Page::Hangar);
+            screen.hangar = 33;
+            screen.draw(&mut frame.overlay, options.size, &settings);
+        }
         if options.scene == "menu" {
             let settings = Settings {
                 difficulty: 1,
@@ -437,6 +450,28 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
             (0.0, 1_500.0),
             seed,
         ),
+        "hangar" => {
+            let mission = Mission {
+                fleet: Some(33),
+                ..Mission::default()
+            };
+            let mut session = Session::preview(&mission, seed);
+            fly(&mut session, |s| (s.time() < 2.0).then(Controls::default));
+            return Ok(session);
+        }
+        "wave1" | "race" => {
+            let mission = Mission {
+                mode: if scene == "race" {
+                    Mode::Race
+                } else {
+                    Mode::Open
+                },
+                fleet: Some(if scene == "race" { 0 } else { 33 }),
+                airborne: true,
+                ..Mission::default()
+            };
+            Session::launch(&mission, seed, 0.4)
+        }
         "menu" | "touch-menu" | "lan" | "touch-lan" => {
             let mut session = Session::preview(&Mission::default(), seed);
             fly(&mut session, |s| (s.time() < 4.0).then(Controls::default));
@@ -667,6 +702,22 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
         "coast" => {
             let eye = base + dvec3(1_500.0, 330.0, -4_300.0);
             session.fixed_eye = Some(fixed(eye, base + dvec3(100.0, 0.0, 0.0), 0.8));
+        }
+        "wave1" => {
+            fly(&mut session, |s| {
+                (s.time() < 2.0).then(|| hold(s, 0.25, 0.05, 1.0))
+            });
+            session.fixed_eye = Some(watch(
+                &session,
+                vec3(-16.0, 5.0, -24.0),
+                vec3(0.0, 0.0, 0.0),
+                0.8,
+            ));
+        }
+        "race" => {
+            fly(&mut session, |s| {
+                (s.time() < 3.0).then(|| hold(s, 0.0, 0.0, 1.0))
+            });
         }
         _ => return Err(format!("there is no scene named {scene}")),
     }

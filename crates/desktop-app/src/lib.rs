@@ -10,6 +10,8 @@
 #[cfg(not(target_os = "ios"))]
 mod app;
 mod assets;
+mod challenge;
+mod challenge_hud;
 mod commands;
 mod compress;
 mod drive;

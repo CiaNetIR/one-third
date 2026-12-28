@@ -56,3 +56,7 @@ path = "ground_tests.rs"
 [[test]]
 name = "light_speed_tests"
 path = "light_speed_tests.rs"
+
+[[test]]
+name = "fleet_tests"
+path = "fleet_tests.rs"

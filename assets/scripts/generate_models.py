@@ -29,6 +29,7 @@ from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import brand  # noqa: E402
+import fleet  # noqa: E402
 import cars  # noqa: E402
 import landmarks  # noqa: E402
 import sculpt as sculpt_kit  # noqa: E402
@@ -2264,6 +2265,7 @@ MODELS = {
     **{f"tree_{kind}": (tree(kind), False, ()) for kind in tree_kit.SPECIES},
     **world_models.models(sys.modules[__name__]),
     **landmarks.models(sys.modules[__name__]),
+    **fleet.models(sys.modules[__name__]),
 }
 
 

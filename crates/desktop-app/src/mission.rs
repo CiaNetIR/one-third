@@ -1,7 +1,7 @@
 //! What the player chooses to fly, from where and against whom.
 
 use simulation::iran::{AIRPORTS, Airport, ISLAND};
-use simulation::{Craft, World};
+use simulation::{Craft, FLEET, World};
 
 /// Kind of flight. Enemies exist in [`Mode::Combat`] only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,10 +10,27 @@ pub(crate) enum Mode {
     Open,
     Airliner,
     Space,
+    /// Air race through glowing checkpoint rings.
+    Race,
+    /// Takeoff and precision landing challenge.
+    Landing,
+    /// High-altitude bombing run.
+    Bomber,
+    /// Hypersonic flight and exit from the atmosphere.
+    Hypersonic,
 }
 
 impl Mode {
-    const ALL: [Self; 4] = [Self::Combat, Self::Open, Self::Airliner, Self::Space];
+    const ALL: [Self; 8] = [
+        Self::Combat,
+        Self::Open,
+        Self::Race,
+        Self::Landing,
+        Self::Bomber,
+        Self::Hypersonic,
+        Self::Airliner,
+        Self::Space,
+    ];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -21,6 +38,10 @@ impl Mode {
             Self::Open => "جهان باز / پرواز آزاد",
             Self::Airliner => "پرواز مسافربری",
             Self::Space => "مأموریت فضایی",
+            Self::Race => "مسابقهٔ هوایی",
+            Self::Landing => "تیک‌آف و فرود",
+            Self::Bomber => "مأموریت بمب‌افکن",
+            Self::Hypersonic => "آزمایش هایپرسونیک و فضا",
         }
     }
 
@@ -31,7 +52,24 @@ impl Mode {
             Self::Open => "گشت‌وگذار آرام در آسمان ایران، بدون هیچ دشمنی",
             Self::Airliner => "پرواز آرام با هواپیمای مسافربری میان فرودگاه‌های ایران",
             Self::Space => "از باند فرودگاه تا مدار زمین و ایستگاه فضایی",
+            Self::Race => "عبور از حلقه‌های نورانی در مسیر دیدنی، با زمان‌سنج و بهترین زمان",
+            Self::Landing => "برخاستن از باند، دور زدن و فرود دقیق با امتیاز سرعت عمودی",
+            Self::Bomber => "پرواز بلند و رها کردن بمب روی هدف‌های زمینی با بمب‌افکن",
+            Self::Hypersonic => "پرواز هایپرسونیک، سرعت نور و خروج از جو تا مرز فضا",
         }
+    }
+
+    /// Whether the mode lets the player pick any aircraft of the hangar.
+    pub(crate) fn chooses_aircraft(self) -> bool {
+        !matches!(self, Self::Airliner | Self::Space)
+    }
+
+    /// Whether the mode is one of the new challenges.
+    pub(crate) fn is_challenge(self) -> bool {
+        matches!(
+            self,
+            Self::Race | Self::Landing | Self::Bomber | Self::Hypersonic
+        )
     }
 }
 
@@ -41,6 +79,19 @@ pub(crate) fn craft_name(craft: Craft) -> &'static str {
         Craft::Fighter => "جنگنده",
         Craft::Airliner => "هواپیمای مسافربری",
         Craft::Spacecraft => "فضاپیما",
+    }
+}
+
+/// Name of the aircraft chosen in the menu.
+pub(crate) fn aircraft_label(mission: &Mission) -> String {
+    match mission.mode {
+        Mode::Airliner => craft_name(Craft::Airliner).to_owned(),
+        Mode::Space => craft_name(Craft::Spacecraft).to_owned(),
+        _ => match (mission.fleet(), mission.craft) {
+            (Some(index), _) => FLEET[index].persian.to_owned(),
+            (None, Craft::Fighter) => "جنگنده (مدل فعلی)".to_owned(),
+            (None, craft) => craft_name(craft).to_owned(),
+        },
     }
 }
 
@@ -54,6 +105,8 @@ pub(crate) struct Mission {
     pub(crate) airport: usize,
     /// Starts in the air, or in orbit.
     pub(crate) airborne: bool,
+    /// Aircraft of the hangar, if one was chosen.
+    pub(crate) fleet: Option<usize>,
 }
 
 impl Default for Mission {
@@ -63,6 +116,7 @@ impl Default for Mission {
             craft: Craft::Fighter,
             airport: 0,
             airborne: false,
+            fleet: None,
         }
     }
 }
@@ -77,8 +131,47 @@ impl Mission {
         self.mode = step(&Mode::ALL, self.mode, by);
     }
 
+    /// Steps through the hangar: the 34 aircraft, then the airliner and the spacecraft.
     pub(crate) fn next_craft(&mut self, by: i32) {
-        self.craft = step(&Craft::ALL, self.craft, by);
+        let count = (FLEET.len() + 2) as i32;
+        let now = match (self.fleet, self.craft) {
+            (Some(index), _) => index as i32,
+            (None, Craft::Airliner) => FLEET.len() as i32,
+            (None, Craft::Spacecraft) => FLEET.len() as i32 + 1,
+            (None, Craft::Fighter) => 4,
+        };
+        let next = (now + by).rem_euclid(count) as usize;
+        if next < FLEET.len() {
+            self.fleet = Some(next);
+            self.craft = Craft::Fighter;
+        } else {
+            self.fleet = None;
+            self.craft = if next == FLEET.len() {
+                Craft::Airliner
+            } else {
+                Craft::Spacecraft
+            };
+        }
+    }
+
+    /// Chooses a hangar aircraft.
+    pub(crate) fn choose_aircraft(&mut self, index: usize) {
+        self.fleet = Some(index % FLEET.len());
+        self.craft = Craft::Fighter;
+    }
+
+    /// Hangar aircraft in use, if the mode flies one.
+    pub(crate) fn fleet(&self) -> Option<usize> {
+        match self.mode {
+            Mode::Airliner | Mode::Space => None,
+            Mode::Bomber => Some(
+                self.fleet
+                    .filter(|i| FLEET[*i].role == simulation::Role::Bomber)
+                    .unwrap_or(9),
+            ),
+            Mode::Hypersonic => Some(self.fleet.unwrap_or(simulation::fleet::X99)),
+            _ => self.fleet,
+        }
     }
 
     pub(crate) fn next_airport(&mut self, by: i32) {
@@ -88,10 +181,10 @@ impl Mission {
 
     pub(crate) fn craft(&self) -> Craft {
         match self.mode {
-            Mode::Combat => Craft::Fighter,
-            Mode::Open => self.craft,
             Mode::Airliner => Craft::Airliner,
             Mode::Space => Craft::Spacecraft,
+            Mode::Open => self.craft,
+            _ => Craft::Fighter,
         }
     }
 
@@ -111,9 +204,15 @@ impl Mission {
     /// The choices for a packet of a network game.
     pub(crate) fn to_bytes(self) -> [u8; 4] {
         let place = |found: Option<usize>| found.unwrap_or(0) as u8;
+        // The hangar index travels in the upper bits of the aircraft byte.
+        let craft = place(Craft::ALL.iter().position(|craft| *craft == self.craft));
+        let craft = match self.fleet {
+            Some(index) => 0x80 | ((index as u8 & 0x3f) << 1) | craft,
+            None => craft,
+        };
         [
             place(Mode::ALL.iter().position(|mode| *mode == self.mode)),
-            place(Craft::ALL.iter().position(|craft| *craft == self.craft)),
+            craft,
             self.airport as u8,
             u8::from(self.airborne),
         ]
@@ -122,11 +221,16 @@ impl Mission {
     /// Reads the choices, unless one of them does not exist here.
     pub(crate) fn from_bytes([mode, craft, airport, airborne]: [u8; 4]) -> Option<Self> {
         let airport = usize::from(airport);
+        let fleet = (craft & 0x80 != 0).then_some(usize::from((craft >> 1) & 0x3f));
+        if fleet.is_some_and(|index| index >= FLEET.len()) {
+            return None;
+        }
         (airport <= AIRPORTS.len()).then_some(Self {
             mode: *Mode::ALL.get(usize::from(mode))?,
-            craft: *Craft::ALL.get(usize::from(craft))?,
+            craft: *Craft::ALL.get(usize::from(craft & 3))?,
             airport,
             airborne: airborne != 0,
+            fleet,
         })
     }
 
@@ -138,13 +242,19 @@ impl Mission {
     /// Builds the world of the flight.
     pub(crate) fn world(&self, seed: u32, difficulty: f64) -> World {
         let (craft, airport) = (self.craft(), self.airport());
-        match (self.mode, self.airborne) {
+        let mut world = match (self.mode, self.airborne) {
             (Mode::Combat, false) => World::scramble_from(airport, seed, difficulty),
             (Mode::Combat, true) => World::intercept(airport, seed, difficulty),
             (Mode::Space, true) => World::orbit(seed),
+            (Mode::Hypersonic, _) => World::free_airborne(craft, airport, seed),
+            (Mode::Race, _) => World::free_airborne(craft, airport, seed),
             (_, false) => World::free(craft, airport, seed),
             (_, true) => World::free_airborne(craft, airport, seed),
+        };
+        if let Some(index) = self.fleet() {
+            world.fit_aircraft(index);
         }
+        world
     }
 }
 

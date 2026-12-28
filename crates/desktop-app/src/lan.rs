@@ -1243,6 +1243,7 @@ mod tests {
             craft: Craft::Spacecraft,
             airport: 10,
             airborne: true,
+            fleet: None,
         }
     }
 

@@ -88,6 +88,8 @@ pub struct Jet {
     pub flare_cooldown: f64,
     /// Aircraft type.
     pub craft: Craft,
+    /// Hangar aircraft, if the player chose one.
+    pub fleet: Option<usize>,
     pub(crate) damage: ZoneDamageModel,
     body: RigidBodyModel,
     airframe: Airframe,
@@ -197,6 +199,7 @@ impl Jet {
             missile_cooldown: 0.0,
             flare_cooldown: 0.0,
             craft,
+            fleet: None,
             damage: damage_model(STRUCTURE),
             body: RigidBodyModel::new(state, mass).expect("spawn states are finite"),
             airframe,
@@ -298,6 +301,28 @@ impl Jet {
             self.previous = state;
             self.air = state.air_data(DVec3::ZERO);
         }
+    }
+
+    /// Gives the aircraft the flight profile, fuel and weapons of a hangar
+    /// aircraft, keeping its position.
+    pub fn fit_aircraft(&mut self, index: usize) {
+        let plane = crate::fleet::aircraft(index);
+        self.fleet = Some(index);
+        self.airframe = plane.airframe();
+        self.aerodynamics = FighterAerodynamics::new(self.airframe);
+        self.flight_controls = FlightControlSystem::new(self.airframe);
+        let spool = self.engine.state().spool;
+        self.engine = Turbofan::running(plane.engine(), spool);
+        if let Ok(tank) = FuelTank::full(plane.fuel) {
+            self.fuel = tank;
+        }
+        let loadout = plane.loadout();
+        self.gun = RotaryCannon::new(loadout.rounds, loadout.round_damage, 7);
+        self.infrared = loadout.infrared;
+        self.radar = loadout.radar;
+        self.flares = loadout.flares;
+        let state = *self.state();
+        self.relocate(state);
     }
 
     /// Follows an aircraft that somebody else flies, for example over a
