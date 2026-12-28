@@ -397,6 +397,12 @@ impl Session {
         self.say(text, AMBER);
     }
 
+    /// Shows a short message, as when a landmark is reached.
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn announce(&mut self, text: &str) {
+        self.say(text, AMBER);
+    }
+
     fn say(&mut self, text: &str, color: Color) {
         self.messages.push(Message {
             text: text.to_owned(),
@@ -810,14 +816,30 @@ impl Session {
                     fov: (30.0 / offset.length().max(20.0)).clamp(0.12, 0.9),
                 }
             }
+            View::Orbit if self.start == Start::Demo => {
+                let (_, facing) = self.pose(player);
+                // Low three-quarter view from the front left, in the aircraft frame.
+                let offset = facing * vec3(-17.0, 3.0, -27.0);
+                let target = at + (facing * vec3(9.0, 0.4, -3.0)).as_dvec3();
+                let position = at + offset.as_dvec3();
+                Eye {
+                    position,
+                    rotation: look_along((target - position).as_vec3(), Vec3::Y),
+                    fov: 0.72,
+                }
+            }
             View::Orbit => {
-                let angle = self.look.0
-                    + if self.start == Start::Demo {
-                        self.time as f32 * 0.10 + 2.4
-                    } else {
-                        2.4
-                    };
-                let tilt = 0.16 + self.look.1;
+                let angle = if self.start == Start::Demo {
+                    // Low three-quarter view from the front left.
+                    2.55 + std::f32::consts::PI
+                } else {
+                    self.look.0 + 2.4
+                };
+                let tilt = if self.start == Start::Demo {
+                    0.07
+                } else {
+                    0.16 + self.look.1
+                };
                 let out = vec3(
                     angle.sin() * tilt.cos(),
                     tilt.sin(),
@@ -825,16 +847,20 @@ impl Session {
                 );
                 let distance = look(player).orbit;
                 let rotation = look_along(-out, Vec3::Y);
-                // The menu covers the right side of the picture.
+                // The showcase keeps the aircraft centre-left, clear of the right info.
                 let aside = if self.start == Start::Demo {
-                    rotation * Vec3::X * distance * 0.17
+                    rotation * Vec3::X * distance * 0.20
                 } else {
                     Vec3::ZERO
                 };
                 Eye {
                     position: at + (out * distance + aside).as_dvec3(),
                     rotation,
-                    fov: 0.85,
+                    fov: if self.start == Start::Demo {
+                        0.62
+                    } else {
+                        0.85
+                    },
                 }
             }
         };

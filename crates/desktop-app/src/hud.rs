@@ -806,7 +806,12 @@ fn messages(canvas: &mut Canvas, session: &Session, size: Vec2, s: f32) {
         let at = top + vec2(0.0, 29.0 * s);
         canvas.text(at, 13.0 * s, Align::Left, DIM, &text);
     }
-    let mut y = 150.0 * s;
+    // Challenge banners sit under the compass; messages start below them.
+    let mut y = if session.challenge.is_some() {
+        226.0 * s
+    } else {
+        150.0 * s
+    };
     for message in &session.messages {
         let mut color = message.color;
         color[3] *= message.left.min(1.0);

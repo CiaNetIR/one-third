@@ -718,6 +718,8 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
             fly(&mut session, |s| {
                 (s.time() < 3.0).then(|| hold(s, 0.0, 0.0, 1.0))
             });
+            session.messages.clear();
+            session.announce("به برج آزادی رسیدید");
         }
         _ => return Err(format!("there is no scene named {scene}")),
     }

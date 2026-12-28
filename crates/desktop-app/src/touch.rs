@@ -560,13 +560,15 @@ impl Flow {
                     screen.page = Page::Main;
                 }
             }
-            Choice::Pick => {
+            Choice::Show => {
                 let index = self.menu.map_or(4, |screen| screen.hangar);
                 self.settings.mission.choose_aircraft(index);
                 self.session = Session::preview(&self.settings.mission, self.seed);
-                if let Some(screen) = &mut self.menu {
-                    screen.page = Page::Main;
-                }
+            }
+            Choice::Fly => {
+                let index = self.menu.map_or(4, |screen| screen.hangar);
+                self.settings.mission.choose_aircraft(index);
+                self.start();
             }
             Choice::Lan => self.lobby.enter(),
             Choice::Resume => self.menu = None,
@@ -1044,7 +1046,7 @@ mod tests {
     fn a_tap_starts_a_mission_and_pause_stops_it() {
         let mut flow = Flow::new(PHONE, (177.0, 177.0), 7);
         let mut synth = Synth::new(48_000.0);
-        let first = flow.menu.expect("the menu is open").first_item(flow.size);
+        let first = flow.menu.expect("the menu is open").fly_centre(flow.size);
         flow.touch(1, Phase::Down, first);
         flow.update(0.016, &mut synth);
         assert!(flow.menu.is_none() && flow.session.gear_down);

@@ -235,14 +235,15 @@ impl App {
                 }
                 return;
             }
-            Choice::Pick => {
+            Choice::Show => {
                 let index = self.menu.map_or(4, |screen| screen.hangar);
                 self.settings.mission.choose_aircraft(index);
                 self.session = Session::preview(&self.settings.mission, self.options.seed);
-                if let Some(screen) = &mut self.menu {
-                    screen.page = Page::Main;
-                }
                 return;
+            }
+            Choice::Fly => {
+                let index = self.menu.map_or(4, |screen| screen.hangar);
+                self.settings.mission.choose_aircraft(index);
             }
             Choice::Lan => return self.lobby.enter(),
             Choice::ToMain => {

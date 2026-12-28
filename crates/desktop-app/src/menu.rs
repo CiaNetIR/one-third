@@ -4,7 +4,7 @@ use glam::{Vec2, vec2};
 
 use crate::commands::Menu;
 use crate::mission::{Mission, Mode, aircraft_label};
-use crate::overlay::{AMBER, Align, BLUE, Canvas, Color, GREEN, Margins, WHITE};
+use crate::overlay::{AMBER, Align, BLUE, Canvas, Color, Margins, WHITE};
 use simulation::FLEET;
 use simulation::fleet::ModelStatus;
 
@@ -36,10 +36,12 @@ pub(crate) enum Choice {
     Quit,
     /// Opens the hangar.
     Hangar,
-    /// Flies the highlighted hangar aircraft.
-    Pick,
     /// Leaves the hangar.
     Back,
+    /// Shows the highlighted hangar aircraft without leaving the hangar.
+    Show,
+    /// Flies the highlighted hangar aircraft straight away.
+    Fly,
 }
 
 impl Choice {
@@ -61,6 +63,8 @@ pub(crate) struct Screen {
     touch: Option<Margins>,
     /// Highlighted aircraft in the hangar.
     pub(crate) hangar: usize,
+    /// Overlay open on the cinematic showcase.
+    panel: Panel,
 }
 
 /// Adjustable settings.
@@ -148,6 +152,7 @@ impl Screen {
             selected: 0,
             touch: None,
             hangar: 4,
+            panel: Panel::None,
         }
     }
 
@@ -172,13 +177,6 @@ impl Screen {
             .touch
             .map_or(96.0, |margins| 56.0 + margins.right * size.y / s);
         (s, size.x / s - margin)
-    }
-
-    /// Centre of the first item in pixels.
-    #[cfg(test)]
-    pub(crate) fn first_item(&self, size: Vec2) -> Vec2 {
-        let (low, extent) = self.place(0, size);
-        (low + extent * 0.5) * self.scale(size).0
     }
 
     /// Entries with their label, value and meaning.
@@ -248,8 +246,8 @@ impl Screen {
         size: Vec2,
         settings: &Settings,
     ) -> Option<(Choice, i32)> {
-        if self.page == Page::Hangar {
-            return self.update_hangar(menu, pointer, click, size);
+        if matches!(self.page, Page::Hangar | Page::Main) {
+            return self.update_style(menu, pointer, click, size, settings);
         }
         let items = self.items(settings);
         self.selected = self.selected.min(items.len() - 1);
@@ -282,8 +280,8 @@ impl Screen {
     }
 
     pub(crate) fn draw(&self, canvas: &mut Canvas, size: (u32, u32), settings: &Settings) {
-        if self.page == Page::Hangar {
-            return self.draw_hangar(canvas, size, settings);
+        if matches!(self.page, Page::Hangar | Page::Main) {
+            return self.draw_style(canvas, size, settings);
         }
         let extent = vec2(size.0 as f32, size.1 as f32);
         let (s, right) = self.scale(extent);
@@ -408,272 +406,6 @@ impl Screen {
     }
 }
 
-/// Rows of the hangar list that are visible at once.
-const HANGAR_ROWS: usize = 12;
-
-impl Screen {
-    /// First visible row of the hangar list, so the highlight stays in view.
-    fn hangar_first(&self) -> usize {
-        let half = HANGAR_ROWS / 2;
-        self.hangar
-            .saturating_sub(half)
-            .min(FLEET.len() - HANGAR_ROWS)
-    }
-
-    /// Rectangle of a visible hangar row, in menu units.
-    fn hangar_row(&self, row: usize, size: Vec2) -> (Vec2, Vec2) {
-        let right = self.scale(size).1;
-        let top = if self.touch.is_some() { 150.0 } else { 190.0 };
-        (
-            vec2(right - 600.0, top + 50.0 * row as f32),
-            vec2(600.0, 46.0),
-        )
-    }
-
-    /// Buttons under the specification card: pick and back.
-    fn hangar_button(&self, index: usize, size: Vec2) -> (Vec2, Vec2) {
-        let right = self.scale(size).1;
-        let top = if self.touch.is_some() { 800.0 } else { 880.0 };
-        let x = right - 1_240.0 + index as f32 * 330.0;
-        (vec2(x, top), vec2(310.0, 58.0))
-    }
-
-    fn update_hangar(
-        &mut self,
-        menu: Menu,
-        pointer: Option<Vec2>,
-        click: bool,
-        size: Vec2,
-    ) -> Option<(Choice, i32)> {
-        let count = FLEET.len();
-        if menu.down {
-            self.hangar = (self.hangar + 1) % count;
-        }
-        if menu.up {
-            self.hangar = (self.hangar + count - 1) % count;
-        }
-        if menu.back {
-            return Some((Choice::Back, 0));
-        }
-        if let Some(p) = pointer {
-            let p = p / self.scale(size).0;
-            let first = self.hangar_first();
-            for row in 0..HANGAR_ROWS {
-                let (low, extent) = self.hangar_row(row, size);
-                if p.cmpge(low).all() && p.cmple(low + extent).all() {
-                    self.hangar = first + row;
-                    if click {
-                        return Some((Choice::Pick, 0));
-                    }
-                }
-            }
-            if click {
-                for (index, choice) in [(0, Choice::Pick), (1, Choice::Back)] {
-                    let (low, extent) = self.hangar_button(index, size);
-                    if p.cmpge(low).all() && p.cmple(low + extent).all() {
-                        return Some((choice, 0));
-                    }
-                }
-            }
-        }
-        menu.accept.then_some((Choice::Pick, 0))
-    }
-
-    fn draw_hangar(&self, canvas: &mut Canvas, size: (u32, u32), settings: &Settings) {
-        let extent = vec2(size.0 as f32, size.1 as f32);
-        let (s, _) = self.scale(extent);
-        let faint: Color = [0.80, 0.88, 1.0, 0.78];
-        canvas.bar(Vec2::ZERO, extent, [0.01, 0.02, 0.04, 0.55]);
-        let top = if self.touch.is_some() { 60.0 } else { 80.0 };
-        let right = self.scale(extent).1;
-        let at = |x: f32, y: f32| vec2(right - x, y) * s;
-        canvas.weight = 0.15;
-        canvas.text(
-            at(0.0, top),
-            44.0 * s,
-            Align::Right,
-            WHITE,
-            "آشیانهٔ هواپیماها",
-        );
-        canvas.text(
-            at(0.0, top + 58.0),
-            18.0 * s,
-            Align::Right,
-            AMBER,
-            "AIR DOMINION — فرمانروای آسمان  •  ۳۴ هواپیما",
-        );
-        let first = self.hangar_first();
-        for row in 0..HANGAR_ROWS {
-            let index = first + row;
-            let plane = &FLEET[index];
-            let (low, ext) = self.hangar_row(row, extent);
-            let high = low + ext;
-            let active = index == self.hangar;
-            canvas.bar(
-                low * s,
-                high * s,
-                if active {
-                    [1.0, 0.66, 0.2, 0.20]
-                } else {
-                    [0.6, 0.75, 1.0, 0.05]
-                },
-            );
-            if active {
-                canvas.bar(vec2(high.x - 5.0, low.y) * s, high * s, AMBER);
-            }
-            let y = (low.y + 11.0) * s;
-            let color = if active { AMBER } else { WHITE };
-            let number = persian_number(index + 1);
-            canvas.weight = 0.13;
-            canvas.text(
-                vec2(high.x - 18.0, low.y + 11.0) * s,
-                19.0 * s,
-                Align::Right,
-                color,
-                &format!("{number}. {}", plane.persian),
-            );
-            let ready = plane.status == ModelStatus::Dedicated;
-            let badge = plane.status.badge();
-            let badge_color = if ready { GREEN } else { faint };
-            canvas.text(
-                vec2(low.x + 16.0, low.y + 12.0) * s,
-                16.0 * s,
-                Align::Left,
-                badge_color,
-                badge,
-            );
-            let _ = y;
-        }
-
-        // Specification card on the left.
-        let plane = &FLEET[self.hangar];
-        let card_right = right - 660.0;
-        let card_left = card_right - 600.0;
-        let card_top = if self.touch.is_some() { 150.0 } else { 190.0 };
-        canvas.bar(
-            vec2(card_left, card_top) * s,
-            vec2(card_right, card_top + 620.0) * s,
-            [0.015, 0.03, 0.055, 0.72],
-        );
-        canvas.frame(
-            vec2(card_left, card_top) * s,
-            vec2(card_right, card_top + 620.0) * s,
-            1.0 * s,
-            [0.55, 0.68, 0.78, 0.35],
-        );
-        let rx = (card_right - 28.0) * s;
-        canvas.weight = 0.15;
-        canvas.text(
-            vec2(rx, (card_top + 22.0) * s),
-            34.0 * s,
-            Align::Right,
-            WHITE,
-            plane.persian,
-        );
-        canvas.text(
-            vec2(rx, (card_top + 70.0) * s),
-            20.0 * s,
-            Align::Right,
-            BLUE,
-            plane.name,
-        );
-        let ready = plane.status == ModelStatus::Dedicated;
-        canvas.text(
-            vec2(rx, (card_top + 106.0) * s),
-            20.0 * s,
-            Align::Right,
-            if ready { GREEN } else { AMBER },
-            plane.status.badge(),
-        );
-        let kmh = plane.max_mach * 1_225.0;
-        let rows = [
-            ("کشور سازنده", plane.country.to_owned()),
-            ("کلاس", plane.class.to_owned()),
-            (
-                "سرعت بیشینه",
-                format!(
-                    "ماخ {:.1} • {} کیلومتر/ساعت",
-                    plane.max_mach,
-                    persian_number(kmh.round() as usize)
-                ),
-            ),
-            (
-                "سقف پرواز",
-                format!("{} متر", persian_number(plane.ceiling as usize)),
-            ),
-            ("موتورها", plane.engines.to_owned()),
-            ("تسلیحات", plane.weapons.to_owned()),
-            (
-                "وزن خالی",
-                format!("{} کیلوگرم", persian_number(plane.mass as usize)),
-            ),
-            (
-                "رانش بیشینه",
-                format!(
-                    "{} کیلونیوتن",
-                    persian_number((plane.thrust / 1000.0).round() as usize)
-                ),
-            ),
-            (
-                "سوخت داخلی",
-                format!("{} کیلوگرم", persian_number(plane.fuel as usize)),
-            ),
-            ("حد بار", format!("{:.1} g", plane.max_g)),
-        ];
-        canvas.weight = 0.13;
-        for (i, (label, value)) in rows.iter().enumerate() {
-            let y = (card_top + 160.0 + 45.0 * i as f32) * s;
-            canvas.text(vec2(rx, y), 18.0 * s, Align::Right, faint, label);
-            canvas.text(
-                vec2((card_left + 26.0) * s, y),
-                18.0 * s,
-                Align::Left,
-                WHITE,
-                value,
-            );
-        }
-        let chosen = settings.mission.fleet() == Some(self.hangar);
-        for (index, label) in [
-            (
-                0,
-                if chosen {
-                    "انتخاب شده ✓"
-                } else {
-                    "انتخاب این هواپیما"
-                },
-            ),
-            (1, "بازگشت به منو"),
-        ] {
-            let (low, ext) = self.hangar_button(index, extent);
-            canvas.bar(
-                low * s,
-                (low + ext) * s,
-                if index == 0 {
-                    [1.0, 0.66, 0.2, 0.28]
-                } else {
-                    [0.6, 0.75, 1.0, 0.10]
-                },
-            );
-            canvas.text(
-                (low + ext * 0.5 - vec2(0.0, 10.5)) * s,
-                21.0 * s,
-                Align::Centre,
-                WHITE,
-                label,
-            );
-        }
-        let brand = "ساخته‌شده توسط سیانت — cianet.ir  •  github.com/CiaNetIR/one-third";
-        canvas.text(
-            vec2(right * s, extent.y - 40.0 * s),
-            14.0 * s,
-            Align::Right,
-            faint,
-            brand,
-        );
-    }
-}
-
-/// Whole number in Persian digits, with thousands separators.
 fn persian_number(value: usize) -> String {
     let digits = value.to_string();
     let mut out = String::new();
@@ -684,6 +416,1092 @@ fn persian_number(value: usize) -> String {
         out.push(char::from_u32('۰' as u32 + c.to_digit(10).unwrap_or(0)).unwrap_or(c));
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// Style A: cinematic hangar and main menu, laid out like a premium flight sim.
+// Coordinates are in 1080-high units; the layout spans the real screen width.
+
+const GOLD: Color = [1.0, 0.76, 0.36, 1.0];
+const GOLD_SOFT: Color = [1.0, 0.82, 0.52, 0.85];
+const GLASS: Color = [0.02, 0.025, 0.035, 0.62];
+const HAIRLINE: Color = [1.0, 1.0, 1.0, 0.22];
+const MUTED: Color = [0.86, 0.88, 0.92, 0.82];
+const CARDS: usize = 5;
+const MODES: [Mode; 8] = [
+    Mode::Combat,
+    Mode::Open,
+    Mode::Airliner,
+    Mode::Space,
+    Mode::Race,
+    Mode::Landing,
+    Mode::Bomber,
+    Mode::Hypersonic,
+];
+
+/// Which overlay is open on top of the showcase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Panel {
+    None,
+    Modes,
+    Specs,
+    Settings,
+}
+
+/// Silhouette family drawn on a carousel card.
+#[derive(Clone, Copy)]
+enum Shape {
+    Fighter,
+    TwinTail,
+    Delta,
+    Wing,
+    Needle,
+    Dart,
+}
+
+fn shape_of(index: usize) -> Shape {
+    let plane = &FLEET[index];
+    match plane.model {
+        Some("f14_tomcat") => Shape::TwinTail,
+        Some("f22_raptor" | "su57_felon") => Shape::Delta,
+        Some("b2_spirit") => Shape::Wing,
+        Some("sr71_blackbird") => Shape::Needle,
+        Some("x99_phantom") => Shape::Dart,
+        _ => match plane.role {
+            simulation::fleet::Role::Bomber => Shape::Wing,
+            simulation::fleet::Role::Recon => Shape::Needle,
+            simulation::fleet::Role::Experimental => Shape::Dart,
+            simulation::fleet::Role::Fighter => {
+                if plane.class.contains("پنهان") {
+                    Shape::Delta
+                } else if plane.span > 16.0 {
+                    Shape::TwinTail
+                } else {
+                    Shape::Fighter
+                }
+            }
+        },
+    }
+}
+
+/// Top view outline, nose up, in a box of about 2 by 2 centred on the origin.
+fn outline(shape: Shape) -> &'static [(f32, f32)] {
+    match shape {
+        Shape::Fighter => &[
+            (0.0, -1.0),
+            (0.10, -0.62),
+            (0.13, -0.30),
+            (0.95, 0.22),
+            (0.95, 0.36),
+            (0.16, 0.30),
+            (0.15, 0.62),
+            (0.46, 0.86),
+            (0.46, 0.96),
+            (0.10, 0.90),
+            (0.0, 1.0),
+            (-0.10, 0.90),
+            (-0.46, 0.96),
+            (-0.46, 0.86),
+            (-0.15, 0.62),
+            (-0.16, 0.30),
+            (-0.95, 0.36),
+            (-0.95, 0.22),
+            (-0.13, -0.30),
+            (-0.10, -0.62),
+        ],
+        Shape::TwinTail => &[
+            (0.0, -1.0),
+            (0.09, -0.66),
+            (0.30, -0.40),
+            (0.98, 0.05),
+            (0.98, 0.20),
+            (0.34, 0.30),
+            (0.30, 0.60),
+            (0.62, 0.84),
+            (0.60, 0.95),
+            (0.26, 0.86),
+            (0.0, 0.98),
+            (-0.26, 0.86),
+            (-0.60, 0.95),
+            (-0.62, 0.84),
+            (-0.30, 0.60),
+            (-0.34, 0.30),
+            (-0.98, 0.20),
+            (-0.98, 0.05),
+            (-0.30, -0.40),
+            (-0.09, -0.66),
+        ],
+        Shape::Delta => &[
+            (0.0, -1.0),
+            (0.10, -0.55),
+            (0.22, -0.30),
+            (0.92, 0.55),
+            (0.86, 0.70),
+            (0.30, 0.62),
+            (0.22, 0.95),
+            (0.0, 0.80),
+            (-0.22, 0.95),
+            (-0.30, 0.62),
+            (-0.86, 0.70),
+            (-0.92, 0.55),
+            (-0.22, -0.30),
+            (-0.10, -0.55),
+        ],
+        Shape::Wing => &[
+            (0.0, -0.55),
+            (0.30, -0.30),
+            (1.0, 0.20),
+            (0.92, 0.34),
+            (0.55, 0.22),
+            (0.40, 0.42),
+            (0.22, 0.30),
+            (0.0, 0.50),
+            (-0.22, 0.30),
+            (-0.40, 0.42),
+            (-0.55, 0.22),
+            (-0.92, 0.34),
+            (-1.0, 0.20),
+            (-0.30, -0.30),
+        ],
+        Shape::Needle => &[
+            (0.0, -1.0),
+            (0.07, -0.50),
+            (0.12, -0.10),
+            (0.95, 0.45),
+            (0.95, 0.58),
+            (0.30, 0.50),
+            (0.26, 0.80),
+            (0.10, 0.95),
+            (0.0, 0.86),
+            (-0.10, 0.95),
+            (-0.26, 0.80),
+            (-0.30, 0.50),
+            (-0.95, 0.58),
+            (-0.95, 0.45),
+            (-0.12, -0.10),
+            (-0.07, -0.50),
+        ],
+        Shape::Dart => &[
+            (0.0, -1.0),
+            (0.12, -0.40),
+            (0.30, -0.05),
+            (0.98, 0.62),
+            (0.70, 0.70),
+            (0.40, 0.58),
+            (0.30, 0.92),
+            (0.14, 0.80),
+            (0.0, 0.95),
+            (-0.14, 0.80),
+            (-0.30, 0.92),
+            (-0.40, 0.58),
+            (-0.70, 0.70),
+            (-0.98, 0.62),
+            (-0.30, -0.05),
+            (-0.12, -0.40),
+        ],
+    }
+}
+
+#[allow(dead_code)]
+fn silhouette(canvas: &mut Canvas, centre: Vec2, size: f32, shape: Shape, color: Color) {
+    let points: Vec<Vec2> = outline(shape)
+        .iter()
+        .map(|(x, y)| centre + vec2(*x, *y) * size)
+        .collect();
+    canvas.fill(&points, color);
+}
+
+/// Rectangle with chamfered corners.
+fn chamfer(low: Vec2, high: Vec2, cut: f32) -> [Vec2; 8] {
+    [
+        vec2(low.x + cut, low.y),
+        vec2(high.x - cut, low.y),
+        vec2(high.x, low.y + cut),
+        vec2(high.x, high.y - cut),
+        vec2(high.x - cut, high.y),
+        vec2(low.x + cut, high.y),
+        vec2(low.x, high.y - cut),
+        vec2(low.x, low.y + cut),
+    ]
+}
+
+fn inside(p: Vec2, low: Vec2, high: Vec2) -> bool {
+    p.cmpge(low).all() && p.cmple(high).all()
+}
+
+/// Layout of the showcase in pixels.
+#[derive(Clone, Copy)]
+struct Stage {
+    s: f32,
+    w: f32,
+    h: f32,
+    inset: f32,
+}
+
+impl Stage {
+    fn new(screen: &Screen, size: Vec2) -> Self {
+        let s = (size.y / 1_080.0).min(size.x / 1_600.0);
+        let inset = screen.touch.map_or(0.0, |m| m.left.max(m.right) * size.y);
+        Self {
+            s,
+            w: size.x,
+            h: size.y,
+            inset,
+        }
+    }
+
+    fn fly(&self) -> (Vec2, Vec2) {
+        let s = self.s;
+        let low = vec2(56.0 * s + self.inset, self.h - 236.0 * s);
+        (low, low + vec2(250.0 * s, 150.0 * s))
+    }
+
+    fn card(&self, slot: usize) -> (Vec2, Vec2) {
+        let s = self.s;
+        let left = self.carousel_left();
+        let right = self.w - 150.0 * s - self.inset;
+        let gap = 18.0 * s;
+        let wide = (right - left - gap * (CARDS as f32 - 1.0)) / CARDS as f32;
+        // Slot 0 is the rightmost card, following the right-to-left order.
+        let x = right - wide - slot as f32 * (wide + gap);
+        let low = vec2(x, self.h - 236.0 * s);
+        (low, vec2(x + wide, self.h - 86.0 * s))
+    }
+
+    fn arrow(&self, next: bool) -> (Vec2, Vec2) {
+        let s = self.s;
+        let y = self.h - 196.0 * s;
+        if next {
+            let low = vec2(self.w - 128.0 * s - self.inset, y);
+            (low, low + vec2(64.0 * s, 70.0 * s))
+        } else {
+            let right = self.carousel_left() - 8.0 * s;
+            (vec2(right - 44.0 * s, y), vec2(right, y + 70.0 * s))
+        }
+    }
+
+    fn utility(&self, index: usize) -> (Vec2, Vec2) {
+        let s = self.s;
+        let right = self.w - 56.0 * s - self.inset;
+        let x = right - (index as f32 + 1.0) * 84.0 * s;
+        (vec2(x, 34.0 * s), vec2(x + 68.0 * s, 102.0 * s))
+    }
+}
+
+fn stat_bars(plane: &simulation::fleet::Aircraft) -> [(&'static str, f32); 4] {
+    let speed = (plane.max_mach / 10.5).clamp(0.08, 1.0) as f32;
+    let agility =
+        ((plane.max_g / 9.5) * 0.7 + (plane.roll_rate / 300.0) * 0.3).clamp(0.08, 1.0) as f32;
+    let thrust = (plane.thrust / (plane.mass * 9.80665)).clamp(0.0, 1.4) as f32 / 1.4;
+    let stealth = if plane.class.contains("پنهان") {
+        0.92
+    } else if matches!(plane.role, simulation::fleet::Role::Recon) {
+        0.55
+    } else {
+        0.32
+    };
+    [
+        ("سرعت", speed),
+        ("چابکی", agility.max(0.08)),
+        ("رانش", thrust.max(0.08)),
+        ("پنهان‌کاری", stealth),
+    ]
+}
+
+impl Stage {
+    fn carousel_left(&self) -> f32 {
+        372.0 * self.s + self.inset
+    }
+}
+
+fn glow_frame(canvas: &mut Canvas, low: Vec2, high: Vec2, cut: f32, s: f32, color: Color) {
+    for (grow, alpha, width) in [(7.0, 0.10, 8.0), (3.5, 0.22, 5.0), (0.0, 1.0, 2.2)] {
+        let g = grow * s;
+        let points = chamfer(low - Vec2::splat(g), high + Vec2::splat(g), cut + g);
+        let mut c = color;
+        c[3] *= alpha;
+        canvas.outline(&points, width * s, c);
+    }
+}
+
+fn icon_modes(canvas: &mut Canvas, c: Vec2, s: f32, color: Color) {
+    for i in 0..3 {
+        let y = c.y + (i as f32 - 1.0) * 11.0 * s;
+        canvas.line(
+            vec2(c.x - 16.0 * s, y),
+            vec2(c.x + 16.0 * s, y),
+            2.4 * s,
+            color,
+        );
+        canvas.circle(
+            vec2(c.x + (i as f32 - 1.0) * 8.0 * s, y),
+            3.2 * s,
+            2.0 * s,
+            color,
+        );
+    }
+}
+
+fn icon_specs(canvas: &mut Canvas, c: Vec2, s: f32, color: Color) {
+    canvas.frame(
+        c - vec2(13.0, 17.0) * s,
+        c + vec2(13.0, 17.0) * s,
+        2.2 * s,
+        color,
+    );
+    for i in 0..3 {
+        let y = c.y + (i as f32 - 1.0) * 8.0 * s;
+        canvas.line(
+            vec2(c.x - 7.0 * s, y),
+            vec2(c.x + 7.0 * s, y),
+            2.0 * s,
+            color,
+        );
+    }
+}
+
+fn icon_settings(canvas: &mut Canvas, c: Vec2, s: f32, color: Color) {
+    canvas.circle(c, 11.0 * s, 2.4 * s, color);
+    canvas.circle(c, 4.0 * s, 2.0 * s, color);
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::TAU / 8.0;
+        let d = vec2(a.cos(), a.sin());
+        canvas.line(c + d * 12.0 * s, c + d * 17.0 * s, 3.0 * s, color);
+    }
+}
+
+fn stat_icon(canvas: &mut Canvas, kind: usize, c: Vec2, s: f32, color: Color) {
+    match kind {
+        0 => {
+            // Speed: a gauge.
+            canvas.arc(
+                c + vec2(0.0, 4.0) * s,
+                13.0 * s,
+                (std::f32::consts::PI, std::f32::consts::TAU),
+                2.2 * s,
+                color,
+            );
+            canvas.line(
+                c + vec2(0.0, 4.0) * s,
+                c + vec2(7.0, -6.0) * s,
+                2.2 * s,
+                color,
+            );
+        }
+        1 => {
+            // Agility: a star.
+            let mut pts = Vec::new();
+            for i in 0..10 {
+                let r = if i % 2 == 0 { 14.0 } else { 6.0 } * s;
+                let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+                pts.push(c + vec2(a.cos(), a.sin()) * r);
+            }
+            canvas.outline(&pts, 2.0 * s, color);
+        }
+        2 => {
+            // Thrust: a flame.
+            let pts = [
+                vec2(0.0, -15.0),
+                vec2(8.0, -2.0),
+                vec2(6.0, 10.0),
+                vec2(0.0, 14.0),
+                vec2(-6.0, 10.0),
+                vec2(-8.0, -2.0),
+            ]
+            .map(|p| c + p * s);
+            canvas.outline(&pts, 2.0 * s, color);
+        }
+        _ => {
+            // Stealth: a small delta jet.
+            silhouette(canvas, c, 14.0 * s, Shape::Delta, color);
+        }
+    }
+}
+
+fn brand(canvas: &mut Canvas, stage: &Stage) {
+    let s = stage.s;
+    let x = 56.0 * s + stage.inset;
+    let y = 44.0 * s;
+    // Geometric wing emblem.
+    let e = vec2(x, y + 6.0 * s);
+    let wing = |flip: f32| {
+        [
+            vec2(0.0, 30.0),
+            vec2(flip * 46.0, 0.0),
+            vec2(flip * 34.0, 12.0),
+            vec2(flip * 40.0, 16.0),
+            vec2(flip * 22.0, 26.0),
+            vec2(flip * 26.0, 30.0),
+            vec2(0.0, 44.0),
+        ]
+        .map(|p| e + p * s)
+    };
+    canvas.fill(&wing(1.0), WHITE);
+    canvas.fill(&wing(-1.0), WHITE);
+    let tx = x + 66.0 * s;
+    canvas.shadow = 0.8;
+    canvas.weight = 0.16;
+    canvas.text(vec2(tx, y), 40.0 * s, Align::Left, WHITE, "فرمانروای آسمان");
+    canvas.weight = 0.13;
+    canvas.text(
+        vec2(tx + 2.0 * s, y + 52.0 * s),
+        18.0 * s,
+        Align::Left,
+        GOLD,
+        "AIR DOMINION",
+    );
+    canvas.shadow = 0.0;
+}
+
+fn credit(canvas: &mut Canvas, stage: &Stage) {
+    let s = stage.s;
+    canvas.text(
+        vec2(stage.w * 0.5, stage.h - 40.0 * s),
+        14.0 * s,
+        Align::Centre,
+        [0.9, 0.9, 0.92, 0.7],
+        "ساخته‌شده توسط سیانت — cianet.ir  •  github.com/CiaNetIR/one-third",
+    );
+}
+
+fn vignette(canvas: &mut Canvas, stage: &Stage) {
+    // Dark gradient on the far right edge only, for text contrast.
+    let steps = 24;
+    let width = 760.0 * stage.s;
+    for i in 0..steps {
+        let t0 = i as f32 / steps as f32;
+        let x0 = stage.w - width + width * t0;
+        let x1 = stage.w - width + width * (i as f32 + 1.0) / steps as f32;
+        let a = 0.62 * t0 * t0;
+        canvas.bar(vec2(x0, 0.0), vec2(x1 + 1.0, stage.h), [0.0, 0.01, 0.02, a]);
+    }
+    // Gentle shade along the bottom for the carousel.
+    canvas.gradient(
+        vec2(0.0, stage.h - 330.0 * stage.s),
+        vec2(stage.w, stage.h),
+        [0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.55],
+    );
+}
+
+fn fly_button(canvas: &mut Canvas, stage: &Stage) {
+    let s = stage.s;
+    let (low, high) = stage.fly();
+    let cut = 22.0 * s;
+    canvas.fill(&chamfer(low, high, cut), [0.03, 0.035, 0.045, 0.78]);
+    glow_frame(canvas, low, high, cut, s, GOLD);
+    let mid = (low + high) * 0.5;
+    canvas.weight = 0.17;
+    canvas.text(
+        vec2(mid.x + 16.0 * s, mid.y - 30.0 * s),
+        60.0 * s,
+        Align::Centre,
+        WHITE,
+        "پرواز",
+    );
+    // Chevron pointing left, the forward direction in a right-to-left layout.
+    let tip = vec2(low.x + 44.0 * s, mid.y);
+    canvas.path(
+        &[tip + vec2(14.0, -20.0) * s, tip, tip + vec2(14.0, 20.0) * s],
+        4.0 * s,
+        GOLD,
+    );
+    canvas.weight = 0.13;
+}
+
+fn check_badge(canvas: &mut Canvas, c: Vec2, s: f32) {
+    canvas.circle(c, 15.0 * s, 15.0 * s, GOLD);
+    canvas.path(
+        &[
+            c + vec2(-7.0, 0.0) * s,
+            c + vec2(-2.0, 5.0) * s,
+            c + vec2(7.0, -5.0) * s,
+        ],
+        2.6 * s,
+        [0.1, 0.08, 0.04, 1.0],
+    );
+}
+
+/// Filled top-view silhouette built from convex pieces.
+fn plane_icon(canvas: &mut Canvas, c: Vec2, k: f32, shape: Shape, color: Color) {
+    let p = |x: f32, y: f32| c + vec2(x, y) * k;
+    let poly = |pts: &[(f32, f32)]| pts.iter().map(|(x, y)| p(*x, *y)).collect::<Vec<_>>();
+    let body_w = match shape {
+        Shape::Wing => 0.34,
+        Shape::Needle => 0.10,
+        _ => 0.14,
+    };
+    let nose = if matches!(shape, Shape::Wing) {
+        -0.55
+    } else {
+        -1.0
+    };
+    canvas.fill(
+        &poly(&[
+            (0.0, nose),
+            (body_w, nose + 0.45),
+            (body_w, 0.85),
+            (0.0, 1.0),
+            (-body_w, 0.85),
+            (-body_w, nose + 0.45),
+        ]),
+        color,
+    );
+    let wing: &[(f32, f32)] = match shape {
+        Shape::Fighter => &[(0.08, -0.22), (0.98, 0.30), (0.98, 0.44), (0.08, 0.36)],
+        Shape::TwinTail => &[(0.1, -0.30), (1.0, 0.12), (1.0, 0.28), (0.1, 0.36)],
+        Shape::Delta => &[(0.08, -0.40), (0.95, 0.62), (0.80, 0.74), (0.08, 0.62)],
+        Shape::Wing => &[(0.1, -0.40), (1.0, 0.22), (0.92, 0.36), (0.1, 0.30)],
+        Shape::Needle => &[(0.06, -0.05), (0.98, 0.50), (0.98, 0.62), (0.06, 0.52)],
+        Shape::Dart => &[(0.08, -0.30), (1.0, 0.66), (0.66, 0.74), (0.08, 0.56)],
+    };
+    for side in [1.0, -1.0] {
+        let w: Vec<Vec2> = wing.iter().map(|(x, y)| p(x * side, *y)).collect();
+        canvas.fill(&w, color);
+    }
+    if !matches!(shape, Shape::Wing) {
+        let tail: &[(f32, f32)] = &[(0.06, 0.62), (0.48, 0.86), (0.46, 0.97), (0.06, 0.90)];
+        let spread = if matches!(shape, Shape::Needle) {
+            0.7
+        } else {
+            1.0
+        };
+        for side in [1.0, -1.0] {
+            let t: Vec<Vec2> = tail.iter().map(|(x, y)| p(x * side * spread, *y)).collect();
+            canvas.fill(&t, color);
+        }
+    }
+}
+
+impl Screen {
+    #[cfg(test)]
+    pub(crate) fn fly_centre(&self, size: Vec2) -> Vec2 {
+        let (low, high) = Stage::new(self, size).fly();
+        (low + high) * 0.5
+    }
+
+    /// First aircraft shown in the carousel, keeping the highlight visible.
+    fn carousel_first(&self) -> usize {
+        let page = self.hangar / CARDS;
+        (page * CARDS).min(FLEET.len() - CARDS)
+    }
+
+    fn draw_showcase_chrome(&self, canvas: &mut Canvas, stage: &Stage) {
+        vignette(canvas, stage);
+        brand(canvas, stage);
+        let s = stage.s;
+        for (i, _) in (0..3).enumerate() {
+            let (low, high) = stage.utility(i);
+            let c = (low + high) * 0.5;
+            let active = matches!(
+                (i, self.panel),
+                (0, Panel::Modes) | (1, Panel::Specs) | (2, Panel::Settings)
+            );
+            let color = if active { GOLD } else { WHITE };
+            match i {
+                0 => icon_modes(canvas, c, s, color),
+                1 => icon_specs(canvas, c, s, color),
+                _ => icon_settings(canvas, c, s, color),
+            }
+        }
+        fly_button(canvas, stage);
+        credit(canvas, stage);
+    }
+
+    fn draw_carousel(&self, canvas: &mut Canvas, stage: &Stage, settings: &Settings, modes: bool) {
+        let s = stage.s;
+        let first = self.carousel_first();
+        let chosen = settings.mission.fleet();
+        for slot in 0..CARDS {
+            let index = first + slot;
+            let (low, high) = stage.card(slot);
+            let active = if modes {
+                MODES
+                    .get(index)
+                    .is_some_and(|m| *m == settings.mission.mode)
+            } else {
+                index == self.hangar
+            };
+            let cut = 10.0 * s;
+            canvas.fill(&chamfer(low, high, cut), GLASS);
+            if active {
+                glow_frame(canvas, low, high, cut, s, GOLD);
+            } else {
+                canvas.outline(&chamfer(low, high, cut), 1.4 * s, HAIRLINE);
+            }
+            let mid = (low.x + high.x) * 0.5;
+            if modes {
+                let Some(mode) = MODES.get(index) else {
+                    continue;
+                };
+                canvas.weight = 0.15;
+                canvas.text(
+                    vec2(mid, low.y + 44.0 * s),
+                    26.0 * s,
+                    Align::Centre,
+                    WHITE,
+                    mode.name(),
+                );
+                canvas.weight = 0.12;
+            } else {
+                let plane = &FLEET[index];
+                plane_icon(
+                    canvas,
+                    vec2(mid, low.y + 52.0 * s),
+                    34.0 * s,
+                    shape_of(index),
+                    if active {
+                        WHITE
+                    } else {
+                        [0.88, 0.90, 0.94, 0.9]
+                    },
+                );
+                canvas.weight = 0.15;
+                canvas.text(
+                    vec2(mid, high.y - 58.0 * s),
+                    19.0 * s,
+                    Align::Centre,
+                    WHITE,
+                    plane.persian,
+                );
+                canvas.weight = 0.12;
+                let ready = plane.status == ModelStatus::Dedicated;
+                canvas.text(
+                    vec2(mid, high.y - 28.0 * s),
+                    12.0 * s,
+                    Align::Centre,
+                    if ready { GOLD_SOFT } else { MUTED },
+                    plane.status.badge(),
+                );
+                let _ = chosen;
+            }
+            if active {
+                check_badge(canvas, vec2(high.x - 6.0 * s, low.y + 4.0 * s), s);
+            }
+        }
+        // Page arrows.
+        for next in [false, true] {
+            let (low, high) = stage.arrow(next);
+            let c = (low + high) * 0.5;
+            let dir = if next { -1.0 } else { 1.0 };
+            canvas.path(
+                &[
+                    c + vec2(-dir * 9.0, -18.0) * s,
+                    c + vec2(dir * 9.0, 0.0) * s,
+                    c + vec2(-dir * 9.0, 18.0) * s,
+                ],
+                3.2 * s,
+                WHITE,
+            );
+        }
+    }
+
+    fn draw_hero_info(&self, canvas: &mut Canvas, stage: &Stage, index: usize) {
+        let s = stage.s;
+        let plane = &FLEET[index];
+        let right = stage.w - 70.0 * s - stage.inset;
+        let mut y = 170.0 * s;
+        canvas.weight = 0.13;
+        let badge = format!("{} • {}", plane.country, plane.class);
+        canvas.text(vec2(right, y), 20.0 * s, Align::Right, GOLD_SOFT, &badge);
+        y += 40.0 * s;
+        let ready = plane.status == ModelStatus::Dedicated;
+        let label = if ready {
+            "مدل اختصاصی آماده"
+        } else {
+            "در صف مدل‌سازی"
+        };
+        let width = Canvas::text_width(15.0 * s, label);
+        let pill_high = vec2(right, y + 28.0 * s);
+        let pill_low = vec2(right - width - 28.0 * s, y - 4.0 * s);
+        canvas.bar(pill_low, pill_high, [0.0, 0.0, 0.0, 0.35]);
+        canvas.frame(
+            pill_low,
+            pill_high,
+            1.2 * s,
+            if ready { GOLD_SOFT } else { HAIRLINE },
+        );
+        canvas.text(
+            vec2(right - 14.0 * s, y + 4.0 * s),
+            15.0 * s,
+            Align::Right,
+            if ready { GOLD } else { MUTED },
+            label,
+        );
+        y += 56.0 * s;
+        canvas.weight = 0.17;
+        canvas.text(vec2(right, y), 64.0 * s, Align::Right, WHITE, plane.persian);
+        y += 92.0 * s;
+        canvas.bar(vec2(right - 420.0 * s, y), vec2(right, y + 2.0 * s), GOLD);
+        y += 36.0 * s;
+        for (i, (label, value)) in stat_bars(plane).into_iter().enumerate() {
+            let icon = vec2(right - 16.0 * s, y + 12.0 * s);
+            stat_icon(canvas, i, icon, s, WHITE);
+            canvas.weight = 0.14;
+            canvas.text(
+                vec2(right - 48.0 * s, y),
+                22.0 * s,
+                Align::Right,
+                WHITE,
+                label,
+            );
+            let bar_right = right - 230.0 * s;
+            let bar_left = right - 440.0 * s;
+            let by = y + 12.0 * s;
+            canvas.bar(
+                vec2(bar_left, by - 1.0 * s),
+                vec2(bar_right, by + 6.0 * s),
+                [0.0, 0.0, 0.0, 0.45],
+            );
+            let end = bar_left + (bar_right - bar_left) * value;
+            canvas.bar(
+                vec2(bar_left, by - 4.0 * s),
+                vec2(end, by + 9.0 * s),
+                [1.0, 0.78, 0.38, 0.35],
+            );
+            canvas.bar(
+                vec2(bar_left, by - 1.0 * s),
+                vec2(end, by + 6.0 * s),
+                [1.0, 0.95, 0.84, 1.0],
+            );
+            y += 62.0 * s;
+        }
+        canvas.weight = 0.13;
+    }
+}
+
+fn glass_panel(canvas: &mut Canvas, low: Vec2, high: Vec2, s: f32) {
+    canvas.fill(&chamfer(low, high, 14.0 * s), [0.02, 0.025, 0.035, 0.86]);
+    canvas.outline(&chamfer(low, high, 14.0 * s), 1.6 * s, GOLD_SOFT);
+}
+
+impl Screen {
+    fn overlay_box(&self, stage: &Stage) -> (Vec2, Vec2) {
+        let s = stage.s;
+        let wide = 760.0 * s;
+        let high = 640.0 * s;
+        let low = vec2((stage.w - wide) * 0.5, (stage.h - high) * 0.42);
+        (low, low + vec2(wide, high))
+    }
+
+    fn draw_panel(&self, canvas: &mut Canvas, stage: &Stage, settings: &Settings) {
+        if self.panel == Panel::None {
+            return;
+        }
+        let s = stage.s;
+        canvas.bar(Vec2::ZERO, vec2(stage.w, stage.h), [0.0, 0.0, 0.0, 0.35]);
+        let (low, high) = self.overlay_box(stage);
+        glass_panel(canvas, low, high, s);
+        let right = high.x - 40.0 * s;
+        canvas.weight = 0.16;
+        let title = match self.panel {
+            Panel::Modes => "مودهای بازی",
+            Panel::Specs => "مشخصات کامل",
+            _ => "تنظیمات",
+        };
+        canvas.text(
+            vec2(right, low.y + 26.0 * s),
+            32.0 * s,
+            Align::Right,
+            WHITE,
+            title,
+        );
+        canvas.bar(
+            vec2(right - 200.0 * s, low.y + 76.0 * s),
+            vec2(right, low.y + 78.0 * s),
+            GOLD,
+        );
+        canvas.weight = 0.13;
+        match self.panel {
+            Panel::Modes => {
+                for (i, mode) in MODES.iter().enumerate() {
+                    let y = low.y + 100.0 * s + i as f32 * 62.0 * s;
+                    let active = *mode == settings.mission.mode;
+                    if active {
+                        canvas.bar(
+                            vec2(low.x + 24.0 * s, y - 8.0 * s),
+                            vec2(high.x - 24.0 * s, y + 44.0 * s),
+                            [1.0, 0.76, 0.36, 0.16],
+                        );
+                    }
+                    canvas.text(
+                        vec2(right, y),
+                        24.0 * s,
+                        Align::Right,
+                        if active { GOLD } else { WHITE },
+                        mode.name(),
+                    );
+                }
+            }
+            Panel::Specs => {
+                let plane = &FLEET[self.hangar];
+                canvas.text(
+                    vec2(low.x + 40.0 * s, low.y + 32.0 * s),
+                    22.0 * s,
+                    Align::Left,
+                    GOLD,
+                    plane.persian,
+                );
+                let kmh = plane.max_mach * 1_225.0;
+                let rows = [
+                    ("کشور سازنده", plane.country.to_owned()),
+                    ("کلاس", plane.class.to_owned()),
+                    (
+                        "سرعت بیشینه",
+                        format!(
+                            "ماخ {:.1} • {} کیلومتر/ساعت",
+                            plane.max_mach,
+                            persian_number(kmh.round() as usize)
+                        ),
+                    ),
+                    (
+                        "سقف پرواز",
+                        format!("{} متر", persian_number(plane.ceiling as usize)),
+                    ),
+                    ("موتورها", plane.engines.to_owned()),
+                    ("تسلیحات", plane.weapons.to_owned()),
+                    (
+                        "وزن خالی",
+                        format!("{} کیلوگرم", persian_number(plane.mass as usize)),
+                    ),
+                    (
+                        "رانش بیشینه",
+                        format!(
+                            "{} کیلونیوتن",
+                            persian_number((plane.thrust / 1000.0).round() as usize)
+                        ),
+                    ),
+                    (
+                        "سوخت داخلی",
+                        format!("{} کیلوگرم", persian_number(plane.fuel as usize)),
+                    ),
+                    ("حد بار", format!("{:.1} g", plane.max_g)),
+                ];
+                for (i, (label, value)) in rows.iter().enumerate() {
+                    let y = low.y + 104.0 * s + i as f32 * 50.0 * s;
+                    canvas.text(vec2(right, y), 19.0 * s, Align::Right, MUTED, label);
+                    canvas.text(
+                        vec2(low.x + 40.0 * s, y),
+                        19.0 * s,
+                        Align::Left,
+                        WHITE,
+                        value,
+                    );
+                }
+            }
+            Panel::Settings => {
+                let rows = self.items(settings);
+                for (i, (label, value, _)) in rows.iter().enumerate() {
+                    let y = low.y + 104.0 * s + i as f32 * 54.0 * s;
+                    let active = i == self.selected;
+                    canvas.text(
+                        vec2(right, y),
+                        22.0 * s,
+                        Align::Right,
+                        if active { GOLD } else { WHITE },
+                        label,
+                    );
+                    if !value.is_empty() {
+                        canvas.text(
+                            vec2(low.x + 40.0 * s, y),
+                            20.0 * s,
+                            Align::Left,
+                            WHITE,
+                            value,
+                        );
+                    }
+                }
+            }
+            Panel::None => {}
+        }
+    }
+}
+
+impl Screen {
+    fn draw_mode_info(&self, canvas: &mut Canvas, stage: &Stage, settings: &Settings) {
+        let s = stage.s;
+        let right = stage.w - 70.0 * s - stage.inset;
+        let mut y = 190.0 * s;
+        canvas.weight = 0.13;
+        canvas.text(
+            vec2(right, y),
+            20.0 * s,
+            Align::Right,
+            GOLD_SOFT,
+            "مود انتخاب‌شده",
+        );
+        y += 44.0 * s;
+        canvas.weight = 0.17;
+        canvas.text(
+            vec2(right, y),
+            56.0 * s,
+            Align::Right,
+            WHITE,
+            settings.mission.mode.name(),
+        );
+        y += 84.0 * s;
+        canvas.bar(vec2(right - 420.0 * s, y), vec2(right, y + 2.0 * s), GOLD);
+        y += 30.0 * s;
+        canvas.weight = 0.13;
+        canvas.text(
+            vec2(right, y),
+            22.0 * s,
+            Align::Right,
+            MUTED,
+            settings.mission.mode.note(),
+        );
+        y += 50.0 * s;
+        let aircraft = aircraft_label(&settings.mission);
+        canvas.text(
+            vec2(right, y),
+            22.0 * s,
+            Align::Right,
+            WHITE,
+            &format!("هواپیما: {aircraft}"),
+        );
+    }
+
+    fn draw_style(&self, canvas: &mut Canvas, size: (u32, u32), settings: &Settings) {
+        let extent = vec2(size.0 as f32, size.1 as f32);
+        let stage = Stage::new(self, extent);
+        self.draw_showcase_chrome(canvas, &stage);
+        if self.page == Page::Hangar {
+            self.draw_hero_info(canvas, &stage, self.hangar.min(FLEET.len() - 1));
+            self.draw_carousel(canvas, &stage, settings, false);
+        } else {
+            self.draw_mode_info(canvas, &stage, settings);
+            self.draw_carousel(canvas, &stage, settings, true);
+        }
+        self.draw_panel(canvas, &stage, settings);
+    }
+
+    /// Input on the cinematic hangar and main menu.
+    fn update_style(
+        &mut self,
+        menu: Menu,
+        pointer: Option<Vec2>,
+        click: bool,
+        size: Vec2,
+        settings: &Settings,
+    ) -> Option<(Choice, i32)> {
+        let stage = Stage::new(self, size);
+        let hangar = self.page == Page::Hangar;
+        if self.panel != Panel::None {
+            if menu.back {
+                self.panel = Panel::None;
+                return None;
+            }
+            if click {
+                if let Some(p) = pointer {
+                    let (low, high) = self.overlay_box(&stage);
+                    if self.panel == Panel::Modes {
+                        for (i, _) in MODES.iter().enumerate() {
+                            let y = low.y + 100.0 * stage.s + i as f32 * 62.0 * stage.s;
+                            if p.x >= low.x
+                                && p.x <= high.x
+                                && p.y >= y - 8.0 * stage.s
+                                && p.y <= y + 44.0 * stage.s
+                            {
+                                self.panel = Panel::None;
+                                let current = MODES
+                                    .iter()
+                                    .position(|m| *m == settings.mission.mode)
+                                    .unwrap_or(0);
+                                return Some((Choice::Mode, i as i32 - current as i32));
+                            }
+                        }
+                    }
+                    if !inside(p, low, high) {
+                        self.panel = Panel::None;
+                    }
+                }
+            }
+            return None;
+        }
+        let count = if hangar { FLEET.len() } else { MODES.len() };
+        let current = if hangar {
+            self.hangar
+        } else {
+            MODES
+                .iter()
+                .position(|m| *m == settings.mission.mode)
+                .unwrap_or(0)
+        };
+        let mut target = None;
+        if menu.right || menu.down {
+            target = Some((current + 1) % count);
+        }
+        if menu.left || menu.up {
+            target = Some((current + count - 1) % count);
+        }
+        if menu.back && hangar {
+            return Some((Choice::Back, 0));
+        }
+        if menu.accept {
+            return Some(if hangar {
+                (Choice::Fly, 0)
+            } else {
+                (Choice::Start, 1)
+            });
+        }
+        if let Some(p) = pointer {
+            if click {
+                for (i, panel) in [(0, Panel::Modes), (1, Panel::Specs), (2, Panel::Settings)] {
+                    let (low, high) = stage.utility(i);
+                    if inside(p, low, high) {
+                        if panel == Panel::Specs && !hangar {
+                            self.page = Page::Hangar;
+                            self.hangar = settings.mission.fleet().unwrap_or(self.hangar);
+                            return Some((Choice::Show, 0));
+                        }
+                        self.panel = panel;
+                        return None;
+                    }
+                }
+                let (low, high) = stage.fly();
+                if inside(p, low, high) {
+                    return Some(if hangar {
+                        (Choice::Fly, 0)
+                    } else {
+                        (Choice::Start, 1)
+                    });
+                }
+                let first = if hangar {
+                    self.carousel_first()
+                } else {
+                    (current / CARDS * CARDS).min(count.saturating_sub(CARDS))
+                };
+                for slot in 0..CARDS {
+                    let index = first + slot;
+                    if index >= count {
+                        continue;
+                    }
+                    let (low, high) = stage.card(slot);
+                    if inside(p, low, high) {
+                        target = Some(index);
+                    }
+                }
+                for (next, step) in [(false, count - CARDS), (true, CARDS)] {
+                    let (low, high) = stage.arrow(next);
+                    if inside(p, low - Vec2::splat(10.0), high + Vec2::splat(10.0)) {
+                        target = Some((current + step) % count);
+                    }
+                }
+            }
+        }
+        let next = target?;
+        if hangar {
+            if next != self.hangar {
+                self.hangar = next;
+                return Some((Choice::Show, 0));
+            }
+            None
+        } else if next != current {
+            Some((Choice::Mode, next as i32 - current as i32))
+        } else {
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -706,38 +1524,30 @@ mod tests {
             accept: true,
             ..Menu::default()
         };
-        let down = Menu {
-            down: true,
-            ..Menu::default()
-        };
         let mut screen = Screen::new(Page::Main);
-        let choice = screen.update(accept, None, false, SIZE, &settings());
-        assert_eq!(choice, Some((Choice::Start, 1)));
-        assert_eq!(screen.update(down, None, false, SIZE, &settings()), None);
-        let choice = screen.update(accept, None, false, SIZE, &settings());
-        assert_eq!(choice, Some((Choice::Lan, 1)));
-        assert_eq!(screen.update(down, None, false, SIZE, &settings()), None);
-        let left = Menu {
-            left: true,
-            ..Menu::default()
-        };
-        let choice = screen.update(left, None, false, SIZE, &settings());
-        assert_eq!(choice, Some((Choice::Mode, 1)));
+        assert_eq!(
+            screen.update(accept, None, false, SIZE, &settings()),
+            Some((Choice::Start, 1))
+        );
+        let fly = Screen::new(Page::Main).fly_centre(SIZE);
+        let mut screen = Screen::new(Page::Main);
+        assert_eq!(
+            screen.update(Menu::default(), Some(fly), true, SIZE, &settings()),
+            Some((Choice::Start, 1))
+        );
     }
 
     #[test]
-    fn clicks_count_on_the_items_at_the_right() {
-        let mut screen = Screen::new(Page::Main);
-        let mut click = |at| {
-            let menu = Menu::default();
-            screen.update(menu, Some(at), true, SIZE, &settings())
+    fn arrows_step_through_the_modes() {
+        let right = Menu {
+            right: true,
+            ..Menu::default()
         };
-        assert_eq!(click(vec2(300.0, 420.0)), None);
-        let first = Screen::new(Page::Main).first_item(SIZE);
-        assert!(first.x > SIZE.x / 2.0, "the menu reads from the right");
-        assert_eq!(click(first), Some((Choice::Start, 1)));
-        assert_eq!(click(first + vec2(0.0, 66.0)), Some((Choice::Lan, 1)));
-        assert_eq!(click(first + vec2(0.0, 132.0)), Some((Choice::Mode, 1)));
+        let mut screen = Screen::new(Page::Main);
+        assert_eq!(
+            screen.update(right, None, false, SIZE, &settings()),
+            Some((Choice::Mode, 1))
+        );
     }
 
     #[test]

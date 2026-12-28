@@ -887,7 +887,7 @@ impl Renderer {
     ) -> Result<Self, String> {
         let blocks = wgpu::Features::TEXTURE_COMPRESSION_BC;
         detail.compress &= device.features().contains(blocks);
-        let sun = vec3(0.62, 0.52, -0.58).normalize();
+        let sun = vec3(0.72, 0.16, -0.62).normalize();
         let (land, sky, noise, clouds, models) = std::thread::scope(|scope| {
             let land = scope.spawn(|| LandMap::far(sun));
             let sky = scope.spawn(|| Sky::new(sun));
