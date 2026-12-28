@@ -38,15 +38,16 @@ fn texel(uv: vec2f) -> vec2f { return (floor(uv * g.size.xy + 0.25) + 0.5) * g.s
     let spread = min(reach / d * 1.0, 0.16);
     let turn = dither(i.clip.xy) * 6.2832;
     var sum = 0.0;
-    for (var k = 0; k < 9; k++) {
-        let r = sqrt((f32(k) + 0.5) / 9.0);
+    let samples = select(9.0, 6.0, g.window.w > 0.5);
+    for (var k = 0; k < i32(samples); k++) {
+        let r = sqrt((f32(k) + 0.5) / samples);
         let a = f32(k) * 2.399963 + turn;
         let uv = texel(i.uv + vec2f(cos(a) * g.size.y * g.size.z, sin(a)) * r * spread);
         let q = place(uv, max(depth_at(uv), 1e-9)) - p;
         let l = length(q);
         sum += max(dot(q / max(l, 1e-4), n) - 0.09, 0.0) * smoothstep(reach * 1.6, reach * 0.4, l);
     }
-    return vec4f(clamp(1.0 - sum / 9.0 * 2.2, 0.15, 1.0));
+    return vec4f(clamp(1.0 - sum / samples * 2.2, 0.15, 1.0));
 }
 
 // Joins the lit scene with occlusion and clouds.
@@ -214,5 +215,52 @@ fn aces(c: vec3f) -> vec3f {
     out *= mix(vec3f(0.985, 0.985, 1.045), vec3f(1.012, 1.0, 0.982), smoothstep(0.08, 0.72, luma));
     out = mix(out, out * out * (3.0 - 2.0 * out), 0.14);
     out += (hash21(i.clip.xy + fract(g.camera.w) * 61.0) - 0.5) * 0.013;
+    // God rays: light scattered towards the sun, blocked by clouds and terrain.
+    let sun_clip = g.view_proj * vec4f(g.sun.xyz * 40000.0, 1.0);
+    if (sun_clip.w > 0.0 && g.sun.y > -0.05 && g.space.x < 0.99) {
+        let sun_uv = vec2f(sun_clip.x / sun_clip.w * 0.5 + 0.5, 0.5 - sun_clip.y / sun_clip.w * 0.5);
+        let to_sun = sun_uv - i.uv;
+        let away = length(to_sun);
+        if (away < 1.6) {
+            let rays = select(12, 8, g.window.w > 0.5);
+            var shaft = 0.0;
+            let jitter = hash21(i.clip.xy);
+            for (var k = 0; k < rays; k++) {
+                let f = (f32(k) + jitter) / f32(rays);
+                let uv = i.uv + to_sun * f * 0.85;
+                if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { continue; }
+                let z = textureLoad(scene_depth, vec2i(uv * g.size.xy), 0);
+                let sky = select(0.0, 1.0, z <= 0.0);
+                let bright = dot(textureSampleLevel(a_map, clamped, uv, 0.0).rgb, vec3f(0.3, 0.5, 0.2));
+                shaft += sky * smoothstep(0.55, 1.4, bright) * (1.0 - f);
+            }
+            shaft /= f32(rays);
+            let low = 1.0 - smoothstep(0.35, 0.8, g.sun.y);
+            let tint = mix(vec3f(1.0, 0.95, 0.85), vec3f(1.0, 0.72, 0.42), low);
+            out += tint * shaft * (0.12 + 0.2 * low) * (1.0 - smoothstep(0.3, 1.6, away)) * (1.0 - g.space.x);
+        }
+    }
+    // Light speed: radial streaks, a chromatic pull and a blue-white glow.
+    let warp = g.moved.w;
+    if (warp > 0.002) {
+        let aspect = g.size.x * g.size.w;
+        let d = (i.uv - 0.5) * vec2f(aspect, 1.0);
+        let r = length(d);
+        let angle = atan2(d.y, d.x);
+        let lanes = 140.0;
+        let lane = floor((angle / 6.2831853 + 0.5) * lanes);
+        let seed = hash21(vec2f(lane, 7.0));
+        let flow = fract(r * 2.2 - g.camera.w * (1.5 + 2.5 * warp) + seed * 3.0);
+        let streak = smoothstep(0.55, 1.0, flow) * step(0.35, hash21(vec2f(lane, floor(r * 2.2 - g.camera.w * (1.5 + 2.5 * warp) + seed * 3.0))));
+        let edge = smoothstep(0.06, 0.55, r);
+        let glow = streak * edge * warp;
+        // Chromatic warp: pull red and blue apart along the radius.
+        let shift = d * 0.035 * warp / max(r, 1e-3) * vec2f(g.size.z, g.size.w) * r * 2.0;
+        let red = textureSampleLevel(a_map, clamped, i.uv + shift, 0.0).r;
+        let blue = textureSampleLevel(a_map, clamped, i.uv - shift, 0.0).b;
+        out = mix(out, vec3f(red, out.g, blue), warp * 0.8);
+        out += vec3f(0.55, 0.8, 1.0) * glow * 0.9;
+        out += vec3f(0.25, 0.45, 1.0) * warp * 0.10 * edge;
+    }
     return vec4f(clamp(out, vec3f(0.0), vec3f(1.0)), 1.0);
 }

@@ -71,9 +71,10 @@ enum Key {
     Handbrake,
     Lights,
     NextCar,
+    Warp,
 }
 
-const KEYS: [(Key, &str); 18] = [
+const KEYS: [(Key, &str); 19] = [
     (Key::Gun, "مسلسل"),
     (Key::Missile, "موشک"),
     (Key::Flares, "شراره"),
@@ -92,6 +93,7 @@ const KEYS: [(Key, &str); 18] = [
     (Key::Handbrake, "ترمز\nدستی"),
     (Key::Lights, "چراغ"),
     (Key::NextCar, "خودروی\nبعدی"),
+    (Key::Warp, "سرعت\nنور"),
 ];
 
 /// What the player steers, which decides the buttons on the screen.
@@ -118,7 +120,10 @@ impl Seat {
     /// Whether a button belongs to this seat.
     fn shows(self, key: Key) -> bool {
         match key {
-            Key::Pause | Key::Camera | Key::Enter => true,
+            Key::Pause | Key::Camera => true,
+            // Cars are gone: the old enter button is never shown.
+            Key::Enter => false,
+            Key::Warp => self != Self::Car,
             Key::Gun | Key::Missile | Key::Flares | Key::Target | Key::Weapon => {
                 self == Self::Fighter
             }
@@ -207,6 +212,7 @@ impl Pads {
             Key::Handbrake => (high, -690.0, -125.0, 66.0),
             Key::Lights => (high, -430.0, -390.0, 62.0),
             Key::NextCar => (high, -615.0, -330.0, 66.0),
+            Key::Warp => (low, 125.0, -565.0, 80.0),
         };
         (corner + vec2(x, y), radius)
     }
@@ -336,6 +342,7 @@ impl Pads {
             flaps: hit(Key::Flaps),
             camera: hit(Key::Camera),
             enter: hit(Key::Enter),
+            warp: hit(Key::Warp),
             drive: DriveInput {
                 steer: curve(self.stick.x),
                 throttle: f64::from(u8::from(self.holds(Key::Gas))),
@@ -991,31 +998,27 @@ mod tests {
     }
 
     #[test]
-    fn a_thumb_drives_a_car_and_returns() {
+    fn a_thumb_finds_light_speed_and_no_car_button() {
         let mut flow = Flow::new(PHONE, (177.0, 177.0), 7);
         let mut synth = Synth::new(48_000.0);
         flow.settings.mission.mode = Mode::Open;
         flow.start();
-        let mut wait = |flow: &mut Flow, seconds: f64| {
-            for _ in 0..(seconds * 60.0) as u32 {
-                flow.update(1.0 / 60.0, &mut synth);
-            }
-        };
-        wait(&mut flow, 1.0);
-        press(&mut flow.pads, 1, Key::Enter);
-        wait(&mut flow, 0.1);
-        assert_eq!(flow.pads.seat, Seat::Car);
-        press(&mut flow.pads, 2, Key::Gas);
-        wait(&mut flow, 3.0);
-        let speed = |flow: &Flow| flow.session.world.driving().map_or(0.0, |car| car.speed());
-        assert!(speed(&flow) > 8.0, "{} m/s", speed(&flow));
-        flow.pads.touch(2, Phase::Up, Vec2::ZERO);
-        press(&mut flow.pads, 3, Key::Handbrake);
-        wait(&mut flow, 6.0);
-        press(&mut flow.pads, 4, Key::Enter);
-        wait(&mut flow, 0.1);
-        assert_eq!(flow.pads.seat, Seat::Fighter);
-        assert_eq!(flow.pads.throttle, 0.0);
+        for _ in 0..60 {
+            flow.update(1.0 / 60.0, &mut synth);
+        }
+        assert!(!flow.pads.seat.shows(Key::Enter));
+        assert!(flow.pads.seat.shows(Key::Warp));
+        assert!(flow.session.world.cars().is_empty());
+        let at = flow.pads.place(Key::Warp).0 * flow.pads.unit;
+        flow.pads.touch(5, Phase::Down, at);
+        flow.update(1.0 / 60.0, &mut synth);
+        flow.pads.touch(5, Phase::Up, at);
+        for _ in 0..240 {
+            flow.update(1.0 / 60.0, &mut synth);
+        }
+        assert!(flow.session.world.warp_on());
+        assert!(flow.session.world.player().on_ground() || flow.session.world.warp() > 0.5);
+        assert_ne!(flow.pads.seat, Seat::Car);
     }
 
     #[test]

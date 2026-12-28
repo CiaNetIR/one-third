@@ -1,481 +1,4 @@
-use aircraft_systems::FuelSystem;
-use combat::{
-    GunSolution, LaunchContext, LockState, Missile, MissileOutcome, MissileSpec, PilotCommands,
-    Projectile, Rng, RotaryCannon, Situation, TargetTrack, Weapon, WeaponKind, decoy_probability,
-    gun_solution, segment_distance,
-};
-use flight_model::{ControlInputs, EntityId, FlightState, atmosphere, attitude};
-use glam::DVec3;
-
-use crate::car::{self, Car, CarKind, DriveInput};
-use crate::iran::{self, Airport};
-use crate::{Craft, Jet, JetStatus, STRUCTURE, Team, city, space, terrain};
-
-const PLAYER: EntityId = EntityId(0);
-/// Hit sphere of an aircraft for gun rounds, in metres.
-const HULL_RADIUS: f64 = 7.0;
-/// Time a round exists, in seconds.
-const BULLET_LIFE: f64 = 2.6;
-/// Burn time of a countermeasure, in seconds.
-const FLARE_LIFE: f64 = 4.0;
-/// Pause between waves, in seconds.
-const INTERMISSION: f64 = 6.0;
-/// Height above ground at which a scramble meets its first wave, in metres.
-const SCRAMBLE_HEIGHT: f64 = 450.0;
-/// Time to rearm and refuel a parked aircraft, in seconds.
-const SERVICE_TIME: f64 = 5.0;
-/// Time until an empty weapon is filled again in a peaceful sky, in seconds.
-const REARM_TIME: f64 = 8.0;
-/// Reach of the walk from the aircraft to a car, in metres.
-const WALK: f64 = 60.0;
-/// Share of missile damage that the player takes.
-const PLAYER_ARMOUR: f64 = 0.36;
-
-/// Bits of [`World::warnings`].
-pub mod warning {
-    /// Close to the stall.
-    pub const STALL: u32 = 1;
-    /// Terrain ahead.
-    pub const PULL_UP: u32 = 2;
-    /// Little fuel left.
-    pub const LOW_FUEL: u32 = 4;
-    /// Leaving the combat area.
-    pub const BOUNDARY: u32 = 8;
-    /// Low and slow with the landing gear up.
-    pub const GEAR: u32 = 16;
-}
-
-/// Player commands for one step.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct PlayerInput {
-    /// Flight controls.
-    pub controls: ControlInputs,
-    /// Gun trigger, held.
-    pub fire_gun: bool,
-    /// Launch a missile, on the press.
-    pub fire_missile: bool,
-    /// Release countermeasures, held.
-    pub flares: bool,
-    /// Select the next target, on the press.
-    pub next_target: bool,
-    /// Switch between infrared and radar missiles, on the press.
-    pub switch_weapon: bool,
-    /// Leave the aircraft for a car or return to it, on the press.
-    pub enter: bool,
-    /// Commands for the car, while the player drives.
-    pub drive: DriveInput,
-}
-
-/// Mission progress.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Stage {
-    /// Peaceful flight: nobody attacks and nothing is scored.
-    Free,
-    /// On the runway or climbing out; the first wave waits for the player.
-    Scramble,
-    /// Bandits are in the air.
-    Fighting,
-    /// Waiting for the next wave; the value is the time left.
-    Intermission(f64),
-    /// The player was shot down or crashed; the value is the time since then.
-    GameOver(f64),
-}
-
-/// Radar warning receiver state, in rising urgency.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum RadarWarning {
-    /// No emitters.
-    Quiet,
-    /// Bandits are searching.
-    Searched,
-    /// A bandit is locking the player.
-    Locked,
-    /// A missile is homing on the player.
-    Missile {
-        /// Direction to the missile in the world frame.
-        direction: DVec3,
-        /// Distance in metres.
-        range: f64,
-    },
-}
-
-/// Weapon responsible for a hit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HitKind {
-    /// Gun round.
-    Gun,
-    /// Missile blast.
-    Missile,
-    /// Terrain or water.
-    Ground,
-}
-
-/// Something that happened during a step and needs an effect or a sound.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Event {
-    /// An aircraft was hit.
-    Hit {
-        /// Point of impact.
-        position: DVec3,
-        /// Aircraft that was hit.
-        victim: EntityId,
-        /// Aircraft that fired.
-        shooter: EntityId,
-        /// Weapon.
-        kind: HitKind,
-    },
-    /// A warhead or aircraft exploded.
-    Explosion {
-        /// Centre.
-        position: DVec3,
-        /// Velocity of the debris.
-        velocity: DVec3,
-        /// Relative size; 1 is a missile warhead.
-        size: f64,
-    },
-    /// A round or missile struck the surface.
-    Impact {
-        /// Point of impact.
-        position: DVec3,
-        /// Whether it struck water.
-        water: bool,
-    },
-    /// A missile left the rail.
-    Launch {
-        /// Launch position.
-        position: DVec3,
-        /// Aircraft that fired.
-        shooter: EntityId,
-        /// Whether it is a radar missile.
-        radar: bool,
-    },
-    /// A countermeasure was released.
-    Flare {
-        /// Release position.
-        position: DVec3,
-        /// Aircraft that released it.
-        owner: EntityId,
-    },
-    /// A countermeasure decoyed a missile.
-    Decoyed {
-        /// Position of the missile.
-        position: DVec3,
-        /// Aircraft that escaped.
-        target: EntityId,
-    },
-    /// An aircraft was shot down or crashed.
-    Kill {
-        /// Position of the victim.
-        position: DVec3,
-        /// Victim.
-        victim: EntityId,
-        /// Aircraft credited with the kill.
-        shooter: EntityId,
-        /// Cause.
-        kind: HitKind,
-    },
-    /// The player's wheels met the ground.
-    Touchdown {
-        /// Contact point.
-        position: DVec3,
-        /// Vertical speed in m/s.
-        sink_rate: f64,
-    },
-    /// The player's landing gear started to move.
-    Gear {
-        /// Whether it extends.
-        down: bool,
-    },
-    /// The player's aircraft was rearmed and refuelled on the runway.
-    Serviced,
-    /// Empty weapons were filled again in a peaceful sky.
-    Rearmed,
-    /// The player got into a car.
-    EnteredCar {
-        /// Model of the car.
-        kind: CarKind,
-    },
-    /// The player returned to the aircraft.
-    LeftCar,
-    /// The player cannot change the vehicle while it moves or flies.
-    MustStop,
-    /// The player's car hit something.
-    Bump {
-        /// Where the car is.
-        position: DVec3,
-        /// Speed of the impact in m/s.
-        speed: f64,
-    },
-    /// The player docked with the space station.
-    Docked,
-    /// The player crossed the edge of space.
-    Space {
-        /// Whether the crossing was upwards.
-        leaving: bool,
-    },
-    /// The player reached a landmark for the first time.
-    Landmark {
-        /// Its name in Persian.
-        name: &'static str,
-    },
-    /// A new wave arrived.
-    Wave {
-        /// Wave number, starting at 1.
-        number: u32,
-    },
-}
-
-/// A gun round in flight.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Bullet {
-    /// Ballistic state.
-    pub body: Projectile,
-    /// Aircraft that fired.
-    pub shooter: EntityId,
-    /// Side that fired.
-    pub team: Team,
-    /// Damage on impact.
-    pub damage: f64,
-    /// Seconds since it was fired.
-    pub age: f64,
-    /// Whether the round carries a tracer.
-    pub tracer: bool,
-}
-
-/// A burning countermeasure.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Flare {
-    /// Entity identifier, so that missiles can track it.
-    pub id: EntityId,
-    /// Ballistic state.
-    pub body: Projectile,
-    /// Seconds since release.
-    pub age: f64,
-}
-
-/// The complete simulated world.
-#[derive(Debug, Clone)]
-pub struct World {
-    jets: Vec<Jet>,
-    bullets: Vec<Bullet>,
-    missiles: Vec<(EntityId, Missile)>,
-    flares: Vec<Flare>,
-    events: Vec<Event>,
-    stage: Stage,
-    wave: u32,
-    score: u32,
-    kills: u32,
-    difficulty: f64,
-    autopilot: bool,
-    time: f64,
-    next_id: u32,
-    rounds_fired: u32,
-    parked: f64,
-    docked: bool,
-    visited: u32,
-    dry: f64,
-    cars: Vec<Car>,
-    driving: Option<usize>,
-    rng: Rng,
-}
-
-impl World {
-    /// Starts a mission. `difficulty` runs from 0 (easy) to 1 (hard).
-    pub fn new(seed: u32, difficulty: f64) -> Self {
-        let difficulty = difficulty.clamp(0.0, 1.0);
-        let state = FlightState {
-            position: DVec3::new(-9_000.0, -2_000.0, -3_200.0),
-            velocity: DVec3::X * 250.0,
-            ..FlightState::default()
-        };
-        let mut world = Self {
-            jets: vec![Jet::new(PLAYER, Team::Blue, state, 0.9, seed)],
-            bullets: Vec::new(),
-            missiles: Vec::new(),
-            flares: Vec::new(),
-            events: Vec::new(),
-            stage: Stage::Fighting,
-            wave: 0,
-            score: 0,
-            kills: 0,
-            difficulty,
-            autopilot: false,
-            time: 0.0,
-            next_id: 1,
-            rounds_fired: 0,
-            parked: 0.0,
-            docked: false,
-            visited: 0,
-            dry: 0.0,
-            cars: Vec::new(),
-            driving: None,
-            rng: Rng::new(seed ^ 0xA5A5),
-        };
-        world.spawn_wave();
-        world
-    }
-
-    /// Starts a mission on the runway of the airbase, engines idling.
-    ///
-    /// The first wave arrives once the player has climbed out.
-    pub fn scramble(seed: u32, difficulty: f64) -> Self {
-        Self::scramble_from(&iran::ISLAND, seed, difficulty)
-    }
-
-    /// Like [`Self::scramble`], from any airport.
-    pub fn scramble_from(airport: &Airport, seed: u32, difficulty: f64) -> Self {
-        let player = Jet::parked(Craft::Fighter, PLAYER, airport, seed);
-        let mut world = Self::with_player(player, seed);
-        world.difficulty = difficulty.clamp(0.0, 1.0);
-        world
-    }
-
-    /// Starts a mission in the air above an airport, against the first wave.
-    pub fn intercept(airport: &Airport, seed: u32, difficulty: f64) -> Self {
-        let state = airborne(airport, 2_600.0, 250.0);
-        let mut world = Self::with_player(Jet::new(PLAYER, Team::Blue, state, 0.9, seed), seed);
-        world.difficulty = difficulty.clamp(0.0, 1.0);
-        world.stage = Stage::Fighting;
-        world.spawn_wave();
-        world
-    }
-
-    /// Starts a peaceful flight from a runway. No enemy ever appears in it.
-    pub fn free(craft: Craft, airport: &Airport, seed: u32) -> Self {
-        let mut world = Self::with_player(Jet::parked(craft, PLAYER, airport, seed), seed);
-        world.stage = Stage::Free;
-        world
-    }
-
-    /// Starts a peaceful flight in the air above an airport.
-    pub fn free_airborne(craft: Craft, airport: &Airport, seed: u32) -> Self {
-        let speed = if craft == Craft::Airliner {
-            170.0
-        } else {
-            220.0
-        };
-        Self::free_at(craft, airborne(airport, 1_300.0, speed), seed)
-    }
-
-    /// Starts a peaceful flight in orbit, in sight of the space station.
-    pub fn orbit(seed: u32) -> Self {
-        let state = FlightState {
-            position: space::STATION + DVec3::new(-900.0, 60.0, 25.0),
-            velocity: DVec3::X * 20.0,
-            ..FlightState::default()
-        };
-        Self::free_at(Craft::Spacecraft, state, seed)
-    }
-
-    /// Starts a peaceful flight in any state.
-    pub fn free_at(craft: Craft, state: FlightState, seed: u32) -> Self {
-        let player = Jet::of_type(craft, PLAYER, Team::Blue, state, 0.9, seed);
-        let mut world = Self::with_player(player, seed);
-        world.stage = Stage::Free;
-        world
-    }
-
-    /// Moves the start of the player forwards and to the right, in metres, so
-    /// that friends do not start inside each other.
-    pub fn shift_start(&mut self, ahead: f64, right: f64) {
-        let state = *self.player().state();
-        let (sin, cos) = attitude::to_heading_pitch_roll(state.attitude).0.sin_cos();
-        let offset = DVec3::new(ahead * cos - right * sin, ahead * sin + right * cos, 0.0);
-        self.jets[0].relocate(FlightState {
-            position: state.position + offset,
-            ..state
-        });
-    }
-
-    /// Whether this is a flight without enemies.
-    pub fn is_peaceful(&self) -> bool {
-        self.stage == Stage::Free || (self.wave == 0 && matches!(self.stage, Stage::GameOver(_)))
-    }
-
-    /// Whether the player's ship hangs in the clamps of the space station.
-    pub fn is_docked(&self) -> bool {
-        self.docked
-    }
-
-    /// Starts a quiet world around an existing aircraft, which must have id 0.
-    pub fn with_player(player: Jet, seed: u32) -> Self {
-        let mut world = Self::new(seed, 0.0);
-        world.jets = vec![player];
-        world.events.clear();
-        world.stage = Stage::Scramble;
-        world.wave = 0;
-        world.park_cars();
-        world
-    }
-
-    /// Whether the player can fire: the fighter always carries live weapons.
-    pub fn is_armed(&self) -> bool {
-        self.player().craft == Craft::Fighter && self.driving.is_none()
-    }
-
-    /// Cars on the map: three behind the closest terminal, and three that the
-    /// player finds beside the aircraft.
-    pub fn cars(&self) -> &[Car] {
-        &self.cars
-    }
-
-    /// The car that the player drives.
-    pub fn driving(&self) -> Option<&Car> {
-        self.driving.and_then(|index| self.cars.get(index))
-    }
-
-    /// Whether the player can change between the aircraft and a car now.
-    pub fn can_change_vehicle(&self) -> bool {
-        match self.driving() {
-            Some(car) => car.is_stopped(),
-            None => {
-                let jet = self.player();
-                jet.is_alive()
-                    && !self.autopilot
-                    && self.bandits_left() == 0
-                    && jet.on_ground()
-                    && jet.state().velocity.length() < 2.5
-            }
-        }
-    }
-
-    /// Puts the cars at the closest airport.
-    fn park_cars(&mut self) {
-        let p = self.player().state().position;
-        let airport = iran::nearest_airport(p.x, p.y);
-        let terminal = car::at_terminal(airport);
-        let beside = if self.player().height() < 6.0 {
-            self.cars_beside()
-        } else {
-            terminal.clone()
-        };
-        self.cars = beside.into_iter().chain(terminal).collect();
-    }
-
-    /// The three cars abreast next to the aircraft, on the side that is free.
-    fn cars_beside(&self) -> [Car; 3] {
-        let jet = self.player();
-        let state = jet.state();
-        let heading = attitude::to_heading_pitch_roll(state.attitude).0;
-        let (sin, cos) = heading.sin_cos();
-        let reach = if jet.craft == Craft::Airliner {
-            27.0
-        } else {
-            14.0
-        };
-        let place = |side: f64, slot: f64| {
-            let (ahead, right) = (1.0, side * (reach + 3.6 * slot));
-            (
-                state.position.x + ahead * cos - right * sin,
-                state.position.y + ahead * sin + right * cos,
-            )
-        };
-        let free = |side: f64| {
-            (0..3).all(|slot| {
-                let (north, east) = place(side, f64::from(slot));
-                !car::is_blocked(north, east)
-            })
-        };
+[... earlier output omitted: 495 lines, 15575 characters dropped from the start ...]
         let side = if free(1.0) { 1.0 } else { -1.0 };
         let mut slot = 0.0;
         CarKind::ALL.map(|kind| {
@@ -508,6 +31,112 @@ impl World {
             self.events.push(Event::EnteredCar {
                 kind: self.cars[index].kind,
             });
+        }
+    }
+
+    /// Whether the player has switched light speed on.
+    pub fn warp_on(&self) -> bool {
+        self.warp_on
+    }
+
+    /// How far light speed has ramped up, from 0 to 1.
+    pub fn warp(&self) -> f64 {
+        self.warp
+    }
+
+    /// Light speed: ramps the player's craft up to a warp cruise and back.
+    ///
+    /// The craft keeps its own physics; warp only blends its velocity towards
+    /// a fast cruise along the nose, so switching off hands control back
+    /// smoothly. Close to the ground the cruise slows and the nose is lifted,
+    /// so warp never flies the craft into terrain.
+    fn warp_flight(&mut self, toggle: bool, dt: f64) {
+        let jet = &mut self.jets[0];
+        if toggle && jet.is_alive() {
+            self.warp_on = !self.warp_on;
+        }
+        if !jet.is_alive() {
+            self.warp_on = false;
+        }
+        let state = *jet.state();
+        let ground = terrain::surface(state.position.x, state.position.y).max(0.0);
+        let clearance = state.altitude() - ground;
+        let want = f64::from(u8::from(self.warp_on && !jet.on_ground()));
+        let rate = if want > self.warp { 0.45 } else { 0.7 };
+        self.warp += (want - self.warp) * (1.0 - (-rate * dt).exp());
+        if want == 0.0 && self.warp < 1e-3 {
+            self.warp = 0.0;
+        }
+        let speed = state.velocity.length();
+        if self.warp > 0.0 {
+            self.warp_settling = true;
+        }
+        if self.warp <= 0.0 {
+            // After light speed the craft is still far faster than its wings
+            // were built for; bleed that speed off and calm the rotation so
+            // the hand-back to normal flight stays stable.
+            if speed <= WARP_SETTLE_SPEED || jet.on_ground() {
+                self.warp_settling = false;
+            }
+            if self.warp_settling && speed > WARP_SETTLE_SPEED && jet.is_alive() && !jet.on_ground()
+            {
+                let calm = (-12.0 * dt).exp();
+                let mut settled = state;
+                settled.velocity = state.velocity * (WARP_SETTLE_SPEED / speed).max(calm);
+                settled.angular_velocity = state.angular_velocity * calm;
+                if settled.velocity.is_finite() && settled.angular_velocity.is_finite() {
+                    jet.relocate(settled);
+                }
+            }
+            return;
+        }
+        // Wings at several times the speed of sound shake the craft apart;
+        // light speed holds the rotation down so the flight stays smooth.
+        {
+            let mut steady = state;
+            steady.angular_velocity =
+                state.angular_velocity * (-WARP_DAMPING * self.warp * dt).exp();
+            if steady.angular_velocity.is_finite() {
+                jet.relocate(steady);
+            }
+        }
+        let nose = state.attitude * DVec3::X;
+        let heading = if speed > 1.0 {
+            state.velocity / speed
+        } else {
+            nose
+        };
+        // Steer the flight path towards the nose while warp is strong.
+        let mut direction = heading.lerp(nose, (2.0 * dt).min(1.0) * self.warp);
+        direction = direction.try_normalize().unwrap_or(nose);
+        // Near the ground, keep the path from pointing down and slow down.
+        let room = ((clearance - 15.0) / (WARP_CLEARANCE * 3.0)).clamp(0.08, 1.0);
+        if clearance < WARP_CLEARANCE * 3.0 {
+            let climb = direction.z.min(-0.02);
+            direction = DVec3::new(direction.x, direction.y, climb)
+                .try_normalize()
+                .unwrap_or(nose);
+        }
+        let cruise = WARP_SPEED * room;
+        let target = direction * cruise.max(speed);
+        let velocity = state.velocity.lerp(target, self.warp);
+        if velocity.is_finite() {
+            jet.set_velocity(velocity);
+        }
+        // Never let one step carry the craft through the ground.
+        let next = state.position + jet.state().velocity * dt;
+        let floor = terrain::surface(next.x, next.y)
+            .max(terrain::surface(state.position.x, state.position.y))
+            + 12.0;
+        if -next.z < floor && !jet.on_ground() {
+            let mut lifted = *jet.state();
+            lifted.position.z = -floor;
+            if lifted.velocity.z > 0.0 {
+                lifted.velocity.z = 0.0;
+            }
+            if lifted.position.is_finite() && lifted.velocity.is_finite() {
+                jet.relocate(lifted);
+            }
         }
     }
 
@@ -842,6 +471,9 @@ impl World {
             self.ground_events(was_on_ground, gear_command, dt);
             self.travel_events();
             self.refill(dt);
+        }
+        if index == 0 {
+            self.warp_flight(input.warp, dt);
         }
         let p = self.jets[index].state().position;
         if self.jets[index].struck_ground() || city::is_inside(p.x, p.y, -p.z) {

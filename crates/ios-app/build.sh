@@ -47,6 +47,8 @@ xcrun --sdk "$sdk" clang -target "$triple" -fobjc-arc -fmodules -O2 -Wall -Wextr
 xcrun --sdk "$sdk" strip -x "$app/AirDominion"
 
 cp assets/models/*.gltf "$app/assets/models/"
+# Cars are not part of the game any more; never ship their models.
+rm -f "$app"/assets/models/car_*.gltf
 cp LICENSE "$app/"
 
 # The catalogue gives the system every icon size; the loose files serve tools

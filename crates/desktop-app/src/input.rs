@@ -222,6 +222,7 @@ impl Input {
                 next: self.hit(Tab),
             },
             camera: self.hit(KeyV),
+            warp: self.hit(KeyL),
             look: self.look,
             throttle: 0.0,
         };

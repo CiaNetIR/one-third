@@ -23,6 +23,8 @@ pub(crate) struct Controls {
     pub(crate) enter: bool,
     /// Commands for a car.
     pub(crate) drive: DriveInput,
+    /// Switch light speed on or off, on the press.
+    pub(crate) warp: bool,
     /// Camera turn in radians: right and up.
     pub(crate) look: (f32, f32),
 }

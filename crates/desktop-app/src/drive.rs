@@ -28,17 +28,17 @@ struct Look {
 fn look(kind: CarKind) -> Look {
     match kind {
         CarKind::Peugeot206 => Look {
-            model: ModelId::Car206,
+            model: ModelId::Truck,
             eye: vec3(0.0, 1.22, -0.55),
             lamps: (vec3(0.58, 0.68, -1.80), vec3(0.66, 0.85, 1.84)),
         },
         CarKind::Pars => Look {
-            model: ModelId::CarPars,
+            model: ModelId::Truck,
             eye: vec3(0.0, 1.20, -0.55),
             lamps: (vec3(0.60, 0.66, -2.16), vec3(0.62, 0.80, 2.22)),
         },
         CarKind::Sport => Look {
-            model: ModelId::CarSport,
+            model: ModelId::Truck,
             eye: vec3(0.0, 1.20, -0.55),
             lamps: (vec3(0.70, 0.66, -2.24), vec3(0.72, 0.86, 2.34)),
         },
@@ -370,7 +370,6 @@ mod tests {
     use super::*;
     use crate::commands::Controls;
     use crate::game::Start;
-    use simulation::{Craft, DriveInput, World, iran};
 
     #[test]
     fn numbers_are_written_in_persian() {
@@ -378,48 +377,20 @@ mod tests {
     }
 
     #[test]
-    fn the_player_drives_in_every_view_and_returns() {
+    fn cars_are_gone_from_the_game() {
+        let mut session = Session::new(3, 0.4, Start::Runway);
         let mut synth = Synth::new(48_000.0);
-        let world = World::free(Craft::Fighter, &iran::AIRPORTS[0], 3);
-        let mut session = Session::with_world(world, Start::Runway);
-        for _ in 0..60 {
-            session.update(&Controls::default(), 1.0 / 60.0, &mut synth);
-        }
         let press = Controls {
             enter: true,
             ..Controls::default()
         };
-        session.update(&press, 1.0 / 60.0, &mut synth);
-        let gas = Controls {
-            drive: DriveInput {
-                throttle: 1.0,
-                steer: 0.2,
-                ..DriveInput::default()
-            },
-            ..Controls::default()
-        };
-        for view in [View::Chase, View::Cockpit, View::Flyby, View::Orbit] {
-            session.view = view;
-            for _ in 0..40 {
-                session.update(&gas, 1.0 / 60.0, &mut synth);
-            }
-            let frame = session.frame((1_280, 720), true);
-            assert!(frame.draws.iter().any(|d| d.model == ModelId::Car206));
-            assert!(!frame.overlay.vertices().is_empty());
-            let gap = frame.eye.position.distance(frame.subject);
-            assert!(gap < 80.0, "{view:?}: the camera is {gap} m away");
-        }
-        let brake = Controls {
-            drive: DriveInput {
-                handbrake: true,
-                ..DriveInput::default()
-            },
-            ..Controls::default()
-        };
-        for _ in 0..600 {
-            session.update(&brake, 1.0 / 60.0, &mut synth);
+        for _ in 0..60 {
+            session.update(&Controls::default(), 1.0 / 60.0, &mut synth);
         }
         session.update(&press, 1.0 / 60.0, &mut synth);
+        assert!(session.world.cars().is_empty());
         assert!(session.world.driving().is_none());
+        let frame = session.frame((1_280, 720), true);
+        assert!(!frame.overlay.vertices().is_empty());
     }
 }

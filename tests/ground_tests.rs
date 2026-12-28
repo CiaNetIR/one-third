@@ -2,7 +2,7 @@
 
 use combat::Weapon;
 use flight_model::{ControlInputs, FIXED_TIMESTEP};
-use simulation::{CarKind, Craft, DriveInput, Event, PlayerInput, Stage, World, iran};
+use simulation::{Craft, Event, PlayerInput, Stage, World, iran};
 
 fn run(world: &mut World, input: &PlayerInput, seconds: f64) {
     for _ in 0..(seconds / FIXED_TIMESTEP) as usize {
@@ -70,72 +70,19 @@ fn only_the_fighter_is_armed() {
 }
 
 #[test]
-fn the_player_drives_a_car_and_returns_to_the_aircraft() {
+fn cars_are_removed_and_entering_does_nothing() {
     for craft in Craft::ALL {
         for name in ["مهرآباد تهران", "پایگاه بوشهر", "یاسوج"] {
             let airport = iran::AIRPORTS.iter().find(|a| a.name == name);
             let airport = airport.expect("the airport exists");
             let mut world = World::free(craft, airport, 5);
             run(&mut world, &PlayerInput::default(), 1.0);
-            let parked = world.player().state().position;
+            assert!(world.cars().is_empty(), "{name}");
             press_enter(&mut world);
-            let kind = world.driving().expect("the player sits in a car").kind;
-            assert!(world.drain_events().contains(&Event::EnteredCar { kind }));
-            let mut input = PlayerInput {
-                controls: ControlInputs {
-                    throttle: 1.0,
-                    ..ControlInputs::default()
-                },
-                fire_gun: true,
-                drive: DriveInput {
-                    throttle: 1.0,
-                    ..DriveInput::default()
-                },
-                ..PlayerInput::default()
-            };
-            run(&mut world, &input, 6.0);
-            let car = world.driving().expect("still in the car");
-            assert!(car.speed() > 12.0, "{name}: {} m/s", car.speed());
-            assert!(world.bullets().is_empty(), "nobody shoots from a car");
-            assert!(world.player().state().position.distance(parked) < 0.5);
-
-            // Nobody jumps out of a moving car.
-            press_enter(&mut world);
-            assert!(world.driving().is_some());
-            assert!(world.drain_events().contains(&Event::MustStop));
-            input.drive = DriveInput {
-                brake: 1.0,
-                ..DriveInput::default()
-            };
-            while world.driving().is_some_and(|car| !car.is_stopped()) {
-                world.step(&input, FIXED_TIMESTEP);
-            }
-            press_enter(&mut world);
-            assert!(world.driving().is_none() && world.player().is_alive());
-            assert!(world.drain_events().contains(&Event::LeftCar));
+            run(&mut world, &PlayerInput::default(), 1.0);
+            assert!(world.driving().is_none(), "{name}");
+            assert!(world.player().is_alive());
         }
-    }
-}
-
-#[test]
-fn the_next_car_is_one_press_away() {
-    let mut world = World::free(Craft::Fighter, &iran::AIRPORTS[0], 5);
-    run(&mut world, &PlayerInput::default(), 1.0);
-    press_enter(&mut world);
-    let next = PlayerInput {
-        drive: DriveInput {
-            next: true,
-            ..DriveInput::default()
-        },
-        ..PlayerInput::default()
-    };
-    let mut seen = Vec::new();
-    for _ in 0..3 {
-        seen.push(world.driving().expect("in a car").kind);
-        world.step(&next, FIXED_TIMESTEP);
-    }
-    for kind in CarKind::ALL {
-        assert!(seen.contains(&kind), "{kind:?}");
     }
 }
 

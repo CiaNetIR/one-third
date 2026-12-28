@@ -597,6 +597,24 @@ pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
         let at = left + vec2(0.0, row as f32 * 23.0 * s);
         canvas.text(at, small, Align::Right, GREEN, line);
     }
+    let warp = world.warp();
+    if warp > 0.005 {
+        let at = vec2(centre.x, centre.y - 150.0 * s);
+        canvas.text(
+            at,
+            30.0 * s,
+            Align::Centre,
+            [0.55, 0.85, 1.0, 1.0],
+            "سرعت نور",
+        );
+        canvas.text(
+            at + vec2(0.0, 36.0 * s),
+            24.0 * s,
+            Align::Centre,
+            WHITE,
+            &format!("{warp:.2} c"),
+        );
+    }
     let right = vec2(altitude.x + 8.0 * s, left.y);
     let lines = [
         format!("صعود {:.0} م/ث", -player.state().velocity.z),

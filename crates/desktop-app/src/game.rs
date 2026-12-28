@@ -1,271 +1,4 @@
-//! One mission: simulation clock, cameras, effects and sound cues.
-
-use aircraft_systems::{Plume, Powerplant};
-use audio::{Shot, Synth, SynthInput};
-use combat::LockState;
-use flight_model::{ControlInputs, EntityId, FIXED_TIMESTEP, STANDARD_GRAVITY, condensation};
-use glam::{DVec3, EulerRot, Quat, Vec3, dvec3, vec3};
-use renderer::{attitude_to_render, world_to_render};
-use simulation::{
-    Craft, Event, HitKind, Jet, JetStatus, PlayerInput, RadarWarning, Stage, Team, World, iran,
-    space, terrain,
-};
-
-use crate::commands::Controls;
-use crate::drive;
-use crate::effects::{self, Effects, Trail};
-use crate::friends::{Friends, Kind};
-use crate::hud;
-use crate::mission::Mission;
-use crate::overlay::{AMBER, Canvas, Color, GREEN, Margins, RED, WHITE};
-use crate::render::{Draw, Eye, Flash, Frame, Jetstream, ModelId, Motion, along};
-
-/// Pilot's eye in the player model.
-const PILOT_EYE: Vec3 = vec3(0.0, 1.12, -5.25);
-
-/// Camera positions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum View {
-    Chase,
-    Cockpit,
-    Flyby,
-    Orbit,
-}
-
-/// Where a mission begins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Start {
-    Runway,
-    Air,
-    /// Behind the menu: nobody flies, or a computer pilot.
-    Demo,
-}
-
-/// Measures of an aircraft type, in the frame of its model.
-struct Look {
-    model: ModelId,
-    /// Pilot's eye; only the fighter has a modelled cockpit.
-    eye: Vec3,
-    /// Height and distance of the chase camera.
-    chase: (f32, f32),
-    /// Distance of the orbit camera.
-    orbit: f32,
-    /// Right wing tip.
-    tip: Vec3,
-    /// Contact point of the right main wheel.
-    wheel: Vec3,
-    /// Exit of the right nozzle and its radius.
-    nozzle: (Vec3, f32),
-}
-
-const FIGHTER: Look = Look {
-    model: ModelId::Player,
-    eye: PILOT_EYE,
-    chase: (3.6, 17.5),
-    orbit: 18.5,
-    tip: vec3(6.3, -0.05, 4.2),
-    wheel: vec3(1.85, -2.4, 0.85),
-    nozzle: (vec3(0.95, 0.06, 9.0), 0.52),
-};
-const BANDIT: Look = Look {
-    model: ModelId::Bandit,
-    tip: vec3(6.9, -0.05, 4.2),
-    nozzle: (vec3(1.2, -0.1, 9.85), 0.48),
-    ..FIGHTER
-};
-const AIRLINER: Look = Look {
-    model: ModelId::Airliner,
-    eye: vec3(0.0, 1.3, -15.6),
-    chase: (8.5, 47.0),
-    orbit: 44.0,
-    tip: vec3(17.0, 0.7, 6.4),
-    wheel: vec3(3.8, -3.6, 1.2),
-    nozzle: (vec3(5.75, -1.75, 1.4), 0.55),
-};
-const SPACECRAFT: Look = Look {
-    model: ModelId::Spacecraft,
-    eye: vec3(0.0, 0.9, -7.4),
-    chase: (4.2, 24.0),
-    orbit: 23.0,
-    tip: vec3(7.4, -0.5, 6.0),
-    wheel: vec3(2.3, -2.9, 1.1),
-    nozzle: (vec3(0.95, 0.12, 8.0), 0.60),
-};
-
-fn look(jet: &Jet) -> &'static Look {
-    match (jet.craft, jet.team) {
-        (Craft::Airliner, _) => &AIRLINER,
-        (Craft::Spacecraft, _) => &SPACECRAFT,
-        (_, Team::Blue) => &FIGHTER,
-        _ => &BANDIT,
-    }
-}
-
-/// Line of text that fades out.
-#[derive(Debug, Clone)]
-pub(crate) struct Message {
-    pub(crate) text: String,
-    pub(crate) color: Color,
-    pub(crate) left: f32,
-}
-
-/// A running mission.
-pub(crate) struct Session {
-    pub(crate) world: World,
-    pub(crate) view: View,
-    pub(crate) messages: Vec<Message>,
-    /// Time left for the hit marker.
-    pub(crate) hit_marker: f32,
-    pub(crate) gear_down: bool,
-    pub(crate) flaps_down: bool,
-    /// Set when the game is played on a touch screen.
-    pub(crate) touch: Option<Margins>,
-    /// Camera set from outside, for screenshots.
-    pub(crate) fixed_eye: Option<Eye>,
-    /// Other players in the same flight.
-    pub(crate) friends: Friends,
-    /// Missiles and countermeasures that the player has fired.
-    pub(crate) fired: (u8, u8),
-    start: Start,
-    pub(crate) accumulator: f64,
-    pub(crate) effects: Effects,
-    pub(crate) chase: Quat,
-    pub(crate) look: (f32, f32),
-    pub(crate) shake: f32,
-    /// Tyre smoke that is due.
-    pub(crate) skid: f32,
-    zoom: f32,
-    pub(crate) flyby: DVec3,
-    last_eye: Eye,
-    time: f64,
-}
-
-/// Rotation of a camera that looks along a direction.
-pub(crate) fn look_along(direction: Vec3, up: Vec3) -> Quat {
-    let z = -direction.normalize_or(Vec3::NEG_Z);
-    let x = up.cross(z).normalize_or(Vec3::X);
-    Quat::from_mat3(&glam::Mat3::from_cols(x, z.cross(x), z))
-}
-
-pub(crate) fn ground_at(position: DVec3) -> f64 {
-    terrain::surface(-position.z, position.x)
-}
-
-impl Session {
-    #[cfg(not(target_os = "ios"))]
-    pub(crate) fn new(seed: u32, difficulty: f64, start: Start) -> Self {
-        let mut world = match start {
-            Start::Runway => World::scramble(seed, difficulty),
-            _ => World::new(seed, difficulty),
-        };
-        world.set_autopilot(start == Start::Demo);
-        Self::with_world(world, start)
-    }
-
-    /// Starts the flight that the player chose in the menu.
-    #[cfg(not(target_os = "ios"))]
-    pub(crate) fn launch(mission: &Mission, seed: u32, difficulty: f64) -> Self {
-        Self::launch_beside(mission, seed, difficulty, 0.0)
-    }
-
-    /// Like [`Self::launch`], some places away from the first player.
-    pub(crate) fn launch_beside(mission: &Mission, seed: u32, difficulty: f64, slot: f64) -> Self {
-        let mut world = mission.world(seed, difficulty);
-        let start = if mission.airborne {
-            world.shift_start(0.0, 60.0 * slot);
-            Start::Air
-        } else {
-            world.shift_start(70.0 * slot, 0.0);
-            Start::Runway
-        };
-        Self::with_world(world, start)
-    }
-
-    /// Shows the chosen aircraft at the chosen place, behind the menu.
-    pub(crate) fn preview(mission: &Mission, seed: u32) -> Self {
-        let world = if mission.in_orbit() {
-            World::orbit(seed)
-        } else {
-            World::free(mission.craft(), mission.airport(), seed)
-        };
-        let gear = !mission.in_orbit();
-        let mut session = Self::with_world(world, Start::Demo);
-        session.gear_down = gear;
-        session
-    }
-
-    /// Lever position at the start.
-    pub(crate) fn first_throttle(&self) -> f64 {
-        let orbit = self.world.player().state().altitude() > space::EDGE;
-        match self.start {
-            Start::Air if !orbit => 0.8,
-            _ => 0.0,
-        }
-    }
-
-    /// Wraps an existing world.
-    pub(crate) fn with_world(world: World, start: Start) -> Self {
-        let state = *world.player().state();
-        let chase = attitude_to_render(state.attitude);
-        let position = world_to_render(state.position);
-        let mut session = Self {
-            world,
-            view: if start == Start::Demo {
-                View::Orbit
-            } else {
-                View::Chase
-            },
-            messages: Vec::new(),
-            hit_marker: 0.0,
-            gear_down: start == Start::Runway,
-            flaps_down: start == Start::Runway,
-            touch: None,
-            fixed_eye: None,
-            friends: Friends::default(),
-            fired: (0, 0),
-            start,
-            accumulator: 0.0,
-            effects: Effects::new(),
-            chase,
-            look: (0.0, 0.0),
-            shake: 0.0,
-            skid: 0.0,
-            zoom: 0.92,
-            flyby: position,
-            last_eye: Eye {
-                position,
-                rotation: chase,
-                fov: 0.92,
-            },
-            time: 0.0,
-        };
-        if start == Start::Runway {
-            let airport = iran::nearest_airport(state.position.x, state.position.y);
-            let text = format!("{} • باند {}", airport.name, airport.runway);
-            session.say(&text, GREEN);
-        }
-        session
-    }
-
-    /// Shows a message about the network.
-    pub(crate) fn tell(&mut self, text: &str) {
-        self.say(text, AMBER);
-    }
-
-    fn say(&mut self, text: &str, color: Color) {
-        self.messages.push(Message {
-            text: text.to_owned(),
-            color,
-            left: 3.6,
-        });
-        if self.messages.len() > 4 {
-            self.messages.remove(0);
-        }
-    }
-
-    /// Position and rotation between the last two simulation steps.
-    fn pose(&self, jet: &Jet) -> (DVec3, Quat) {
-        let blend = self.accumulator / FIXED_TIMESTEP;
+[... earlier output omitted: 268 lines, 8145 characters dropped from the start ...]
         let (from, to) = (&jet.previous, jet.state());
         (
             world_to_render(from.position.lerp(to.position, blend)),
@@ -307,6 +40,7 @@ impl Session {
             switch_weapon: controls.weapon,
             enter,
             drive: controls.drive,
+            warp: controls.warp,
         };
         while self.accumulator >= FIXED_TIMESTEP {
             self.accumulator -= FIXED_TIMESTEP;
@@ -316,6 +50,7 @@ impl Session {
             input.next_target = false;
             input.switch_weapon = false;
             input.enter = false;
+            input.warp = false;
             input.drive.lights = false;
             input.drive.next = false;
         }
@@ -708,6 +443,8 @@ impl Session {
             wave(37.0, 61.0) * shake * 0.7,
         );
         eye.position.y = eye.position.y.max(ground_at(eye.position) + 1.1);
+        // Light speed widens the view.
+        eye.fov *= 1.0 + 0.42 * self.world.warp() as f32;
         self.last_eye = self.fixed_eye.unwrap_or(eye);
     }
 
@@ -923,6 +660,7 @@ impl Session {
             focus,
             shutter: 0.45,
             exposure: 0.74,
+            warp: self.world.warp() as f32,
             subject,
         }
     }

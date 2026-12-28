@@ -272,6 +272,9 @@ fn parked(craft: Craft, seed: u32) -> Session {
 /// A camera in front of the three cars beside the aircraft, or behind them.
 fn line_up(session: &mut Session, rear: bool) {
     let cars = session.world.cars();
+    if cars.len() < 3 {
+        return;
+    }
     let middle = world_to_render(cars[1].pose.position);
     let ahead = world_to_render(cars[1].pose.attitude * DVec3::X);
     let right = world_to_render(cars[1].pose.attitude * DVec3::Y);
@@ -404,6 +407,21 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
             seed,
             0.4,
         ),
+        "lightspeed" | "touch-clean" => aloft(
+            if scene == "lightspeed" {
+                Craft::Spacecraft
+            } else {
+                Craft::Fighter
+            },
+            (20_000.0, -20_000.0),
+            if scene == "lightspeed" {
+                112_000.0
+            } else {
+                2_400.0
+            },
+            (0.0, 900.0),
+            seed,
+        ),
         "station" => {
             let mission = Mission {
                 mode: Mode::Space,
@@ -475,6 +493,19 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
             }
         }
         "edge" => fly(&mut session, |s| (s.time() < 1.5).then(Controls::default)),
+        "lightspeed" => fly(&mut session, |s| {
+            (s.time() < 7.0).then(|| Controls {
+                warp: (0.2..0.2 + FRAME).contains(&s.time()),
+                throttle: 1.0,
+                ..Controls::default()
+            })
+        }),
+        "touch-clean" => fly(&mut session, |s| {
+            (s.time() < 2.0).then(|| Controls {
+                throttle: 1.0,
+                ..Controls::default()
+            })
+        }),
         "airport" => {
             fly(&mut session, |s| (s.time() < 1.0).then(Controls::default));
             session.fixed_eye = Some(watch(

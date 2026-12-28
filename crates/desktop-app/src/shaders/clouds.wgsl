@@ -58,16 +58,18 @@ fn phase(c: f32, k: f32) -> f32 { return (1.0 - k * k) / (12.566 * pow(1.0 + k *
     var reach = 0.0;
     var t = t0;
     let jitter = dither(i.clip.xy);
-    var ds = max((t1 - t0) / 84.0, 40.0);
+    let phone = g.window.w > 0.5;
+    var ds = max((t1 - t0) / select(84.0, 56.0, phone), 40.0);
     t += ds * jitter;
-    for (var n = 0; n < 96; n++) {
+    let steps = select(96, 60, phone);
+    for (var n = 0; n < steps; n++) {
         if (t > t1 || clear < 0.015) { break; }
         let q = g.camera.xyz + dir * t;
         // Small steps near the camera, longer ones far away.
         let step_ = max(ds * 0.60, 31.0 + t * 0.0115);
         if (weather(q.xz) <= 0.0) {
             // Clear air: nothing to find before the next cloud.
-            t += step_ * 2.5;
+            t += step_ * select(2.5, 3.2, phone);
             continue;
         }
         let d = density(q, false);

@@ -409,6 +409,7 @@ pub(crate) fn is_blocked(north: f64, east: f64) -> bool {
 }
 
 /// The three cars behind the terminal of an airport.
+#[allow(dead_code)]
 pub(crate) fn at_terminal(airport: &Airport) -> [Car; 3] {
     let ((along, across), _) = TERMINAL;
     let heading = (airport.heading + 90.0).to_radians();
