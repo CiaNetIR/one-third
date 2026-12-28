@@ -702,6 +702,17 @@ impl Stage {
             vec2(x + 68.0 * s, 102.0 * s + self.top),
         )
     }
+
+    /// Mode / Aircraft switcher tabs directly above the carousel (RTL: 0 = right, 1 = left).
+    fn tab(&self, index: usize) -> (Vec2, Vec2) {
+        let s = self.s;
+        let right = self.w - 150.0 * s - self.inset;
+        let wide = 200.0 * s;
+        let gap = 14.0 * s;
+        let high_x = right - index as f32 * (wide + gap);
+        let low_y = self.dock_bottom() - 204.0 * s;
+        (vec2(high_x - wide, low_y), vec2(high_x, low_y + 42.0 * s))
+    }
 }
 
 fn stat_bars(plane: &simulation::fleet::Aircraft) -> [(&'static str, f32); 4] {
@@ -1021,10 +1032,13 @@ impl Screen {
         (low + high) * 0.5
     }
 
-    /// First aircraft shown in the carousel, keeping the highlight visible.
-    fn carousel_first(&self) -> usize {
-        let page = self.hangar / CARDS;
-        (page * CARDS).min(FLEET.len() - CARDS)
+    /// First item shown in a carousel of `count` items, keeping `current` visible.
+    fn carousel_first_for(current: usize, count: usize) -> usize {
+        if count <= CARDS {
+            return 0;
+        }
+        let page = current / CARDS;
+        (page * CARDS).min(count - CARDS)
     }
 
     fn draw_showcase_chrome(&self, canvas: &mut Canvas, stage: &Stage) {
@@ -1045,13 +1059,54 @@ impl Screen {
                 _ => icon_settings(canvas, c, s, color),
             }
         }
+        // Clear 1-tap switcher tabs between Aircraft (34) and Game Modes.
+        let hangar = self.page == Page::Hangar;
+        for (i, (label, active)) in [
+            ("هواپیماها (۳۴)", hangar),
+            ("مود بازی", !hangar),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (low, high) = stage.tab(i);
+            let fill = if active {
+                [0.98, 0.72, 0.24, 0.26]
+            } else {
+                [0.08, 0.11, 0.16, 0.62]
+            };
+            let border = if active {
+                GOLD
+            } else {
+                [1.0, 1.0, 1.0, 0.24]
+            };
+            let poly = chamfer(low, high, 8.0 * s);
+            canvas.fill(&poly, fill);
+            canvas.outline(&poly, 1.8 * s, border);
+            canvas.weight = if active { 0.16 } else { 0.12 };
+            canvas.text(
+                vec2((low.x + high.x) * 0.5, low.y + 8.0 * s),
+                20.0 * s,
+                Align::Centre,
+                if active { GOLD } else { WHITE },
+                label,
+            );
+        }
         fly_button(canvas, stage);
         credit(canvas, stage);
     }
 
     fn draw_carousel(&self, canvas: &mut Canvas, stage: &Stage, settings: &Settings, modes: bool) {
         let s = stage.s;
-        let first = self.carousel_first();
+        let current = if modes {
+            MODES
+                .iter()
+                .position(|m| *m == settings.mission.mode)
+                .unwrap_or(0)
+        } else {
+            self.hangar
+        };
+        let count = if modes { MODES.len() } else { FLEET.len() };
+        let first = Self::carousel_first_for(current, count);
         let chosen = settings.mission.fleet();
         for slot in 0..CARDS {
             let index = first + slot;
@@ -1138,11 +1193,11 @@ impl Screen {
                 check_badge(canvas, vec2(high.x - 6.0 * s, low.y + 4.0 * s), s);
             }
         }
-        // Page arrows.
+        // Step arrows: right button (`next=true`) points right (>), left button (`next=false`) points left (<).
         for next in [false, true] {
             let (low, high) = stage.arrow(next);
             let c = (low + high) * 0.5;
-            let dir = if next { -1.0 } else { 1.0 };
+            let dir = if next { 1.0 } else { -1.0 };
             canvas.path(
                 &[
                     c + vec2(-dir * 9.0, -18.0) * s,
@@ -1567,11 +1622,22 @@ impl Screen {
                         (Choice::Start, 1)
                     });
                 }
-                let first = if hangar {
-                    self.carousel_first()
-                } else {
-                    (current / CARDS * CARDS).min(count.saturating_sub(CARDS))
-                };
+                for (i, want_hangar) in [(0, true), (1, false)] {
+                    let (low, high) = stage.tab(i);
+                    let pad = Vec2::splat(6.0 * stage.s);
+                    if inside(p, low - pad, high + pad) {
+                        if want_hangar && !hangar {
+                            self.page = Page::Hangar;
+                            self.hangar = settings.mission.fleet().unwrap_or(self.hangar);
+                            return Some((Choice::Show, 0));
+                        } else if !want_hangar && hangar {
+                            self.page = Page::Main;
+                            return None;
+                        }
+                        return None;
+                    }
+                }
+                let first = Self::carousel_first_for(current, count);
                 for slot in 0..CARDS {
                     let index = first + slot;
                     if index >= count {
@@ -1582,9 +1648,11 @@ impl Screen {
                         target = Some(index);
                     }
                 }
-                for (next, step) in [(false, count - CARDS), (true, CARDS)] {
+                // RTL carousel: left arrow (`false`, <) steps forward (+1); right arrow (`true`, >) steps back (-1).
+                let arrow_pad = Vec2::splat(18.0 * stage.s);
+                for (next, step) in [(false, 1usize), (true, count - 1)] {
                     let (low, high) = stage.arrow(next);
-                    if inside(p, low - Vec2::splat(10.0), high + Vec2::splat(10.0)) {
+                    if inside(p, low - arrow_pad, high + arrow_pad) {
                         target = Some((current + step) % count);
                     }
                 }
@@ -1636,6 +1704,46 @@ mod tests {
             screen.update(Menu::default(), Some(fly), true, SIZE, &settings()),
             Some((Choice::Start, 1))
         );
+    }
+
+    #[test]
+    fn carousel_arrows_step_one_by_one_and_tabs_switch_aircraft_and_modes() {
+        let mut screen = Screen::new(Page::Main);
+        let stage = Stage::new(&screen, SIZE);
+        let settings = settings();
+        // Left arrow (<) moves +1 deterministically from mode 0 to mode 1.
+        let (ll, lh) = stage.arrow(false);
+        assert_eq!(
+            screen.update(Menu::default(), Some((ll + lh) * 0.5), true, SIZE, &settings),
+            Some((Choice::Mode, 1))
+        );
+        // Tapping Aircraft tab opens Page::Hangar so player can switch all 34 aircraft.
+        let (tl, th) = stage.tab(0);
+        assert_eq!(
+            screen.update(Menu::default(), Some((tl + th) * 0.5), true, SIZE, &settings),
+            Some((Choice::Show, 0))
+        );
+        assert_eq!(screen.page, Page::Hangar);
+        let before = screen.hangar;
+        // Left arrow (<) steps aircraft +1; right arrow (>) steps aircraft -1 back.
+        assert_eq!(
+            screen.update(Menu::default(), Some((ll + lh) * 0.5), true, SIZE, &settings),
+            Some((Choice::Show, 0))
+        );
+        assert_eq!(screen.hangar, (before + 1) % FLEET.len());
+        let (rl, rh) = stage.arrow(true);
+        assert_eq!(
+            screen.update(Menu::default(), Some((rl + rh) * 0.5), true, SIZE, &settings),
+            Some((Choice::Show, 0))
+        );
+        assert_eq!(screen.hangar, before);
+        // Tapping Mode tab switches cleanly back to Page::Main.
+        let (ml, mh) = stage.tab(1);
+        assert_eq!(
+            screen.update(Menu::default(), Some((ml + mh) * 0.5), true, SIZE, &settings),
+            None
+        );
+        assert_eq!(screen.page, Page::Main);
     }
 
     #[test]
