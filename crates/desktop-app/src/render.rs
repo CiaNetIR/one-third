@@ -55,10 +55,38 @@ pub(crate) enum ModelId {
     B2,
     Sr71,
     X99,
+    F15Eagle,
+    F16Falcon,
+    Fa18Hornet,
+    F35Lightning,
+    F5Tiger,
+    F4Phantom,
+    A10Warthog,
+    B1bLancer,
+    B52Stratofortress,
+    B21Raider,
+    Mig29Fulcrum,
+    Mig31Foxhound,
+    Su27Flanker,
+    Su30Flanker,
+    Su33Flanker,
+    Su35Flanker,
+    Rafale,
+    Typhoon,
+    Gripen,
+    Mirage2000,
+    Tornado,
+    J10c,
+    J20MightyDragon,
+    J35,
+    F2,
+    X15,
+    X43a,
+    X51aWaverider,
     TreePine,
 }
 
-pub(crate) const MODEL_NAMES: [&str; 28] = [
+pub(crate) const MODEL_NAMES: [&str; 56] = [
     "player_jet",
     "bandit_jet",
     "missile",
@@ -84,6 +112,34 @@ pub(crate) const MODEL_NAMES: [&str; 28] = [
     "b2_spirit",
     "sr71_blackbird",
     "x99_phantom",
+    "f15_eagle",
+    "f16_falcon",
+    "fa18_hornet",
+    "f35_lightning",
+    "f5_tiger",
+    "f4_phantom",
+    "a10_warthog",
+    "b1b_lancer",
+    "b52_stratofortress",
+    "b21_raider",
+    "mig29_fulcrum",
+    "mig31_foxhound",
+    "su27_flanker",
+    "su30_flanker",
+    "su33_flanker",
+    "su35_flanker",
+    "rafale",
+    "typhoon",
+    "gripen",
+    "mirage_2000",
+    "tornado",
+    "j10c",
+    "j20_mighty_dragon",
+    "j35",
+    "f2",
+    "x15",
+    "x43a",
+    "x51a_waverider",
     TREE_MODELS[0],
     TREE_MODELS[1],
     TREE_MODELS[2],
@@ -314,7 +370,6 @@ struct GpuTile {
 
 struct GpuGrove {
     grove: landscape::Grove,
-    cards: [Option<wgpu::Buffer>; 3],
 }
 
 struct GpuDistrict {
@@ -1198,11 +1253,7 @@ impl Renderer {
                     self.tiles.insert(key, tile);
                 }
                 Built::Grove(key, grove) => {
-                    let cards = std::array::from_fn(|kind| {
-                        let packed: Vec<_> = grove.trees[kind].iter().map(|t| t.packed()).collect();
-                        (!packed.is_empty()).then(|| gpu::buffer(&self.device, &packed, vertex))
-                    });
-                    self.groves.insert(key, GpuGrove { grove, cards });
+                    self.groves.insert(key, GpuGrove { grove });
                 }
                 Built::District(key, district) => {
                     let houses = &district.houses;
@@ -1386,19 +1437,14 @@ impl Renderer {
         }
     }
 
-    /// Sorts trees into meshes and impostor cards.
+    /// Gathers the impostor cards of every tree in view, near and far.
     ///
-    /// Returns the cards of whole groves: key, kind and count.
-    fn collect_trees(
-        &mut self,
-        camera: DVec3,
-        frustum: &Frustum,
-        cards: &mut [Vec<[f32; 4]>; 3],
-    ) -> Vec<((i32, i32), usize, u32)> {
-        let mut far = Vec::new();
+    /// Cards hold world positions, so the far trees of all groves join the
+    /// near cards of their kind and each kind is one instanced draw.
+    fn collect_trees(&mut self, camera: DVec3, frustum: &Frustum, cards: &mut [Vec<[f32; 4]>; 3]) {
         let first = ModelId::TreePine as usize;
         if camera.y - self.ground_below(camera) > landscape::TREE_RANGE * 0.8 {
-            return far;
+            return;
         }
         for key in self.streamer.groves(camera) {
             let Some(cell) = self.groves.get(&key) else {
@@ -1427,7 +1473,7 @@ impl Renderer {
                     };
                     let count = (trees.len() as f64 * keep * self.detail.trees) as u32;
                     if distance < range && count > 0 {
-                        far.push((key, kind, count));
+                        cards[kind].extend(trees[..count as usize].iter().map(|t| t.packed()));
                         self.stats.trees += count;
                     }
                     continue;
@@ -1445,7 +1491,6 @@ impl Renderer {
                 }
             }
         }
-        far
     }
 
     /// Height of the land below the camera, or of the sea.
@@ -1535,7 +1580,7 @@ impl Renderer {
         }
         self.collect_models(frame, &frustum, 0.95 / (frame.eye.fov * 0.5).tan() * 0.55);
         let mut cards: [Vec<[f32; 4]>; 3] = Default::default();
-        let far_groves = self.collect_trees(camera, &frustum, &mut cards);
+        self.collect_trees(camera, &frustum, &mut cards);
         let [mut houses, close, around] = self.collect_houses(camera, &frustum);
         let shading_houses = [Vec::new(), close, around];
         let [pines, oaks, shrubs] = &cards;
@@ -1807,7 +1852,7 @@ impl Renderer {
                 self.stats.triangles += self.draw_part(&mut pass, part, range.clone(), 2);
                 self.stats.draws += 1;
             }
-            // Trees as cards: near ones from this frame, far ones per grove.
+            // Trees as cards: near and far ones together, one draw per kind.
             pass.set_pipeline(&self.pipelines.impostor);
             let first = ModelId::TreePine as usize;
             let card = |kind: usize| {
@@ -1820,14 +1865,6 @@ impl Renderer {
                 if let (Some(part), false) = (card(kind), range.is_empty()) {
                     pass.set_vertex_buffer(1, self.card_stream.slice());
                     self.stats.triangles += self.draw_part(&mut pass, part, range, 2);
-                    self.stats.draws += 1;
-                }
-            }
-            for (key, kind, count) in far_groves {
-                let buffer = self.groves.get(&key).and_then(|g| g.cards[kind].as_ref());
-                if let (Some(part), Some(buffer)) = (card(kind), buffer) {
-                    pass.set_vertex_buffer(1, buffer.slice(..));
-                    self.stats.triangles += self.draw_part(&mut pass, part, 0..count, 2);
                     self.stats.draws += 1;
                 }
             }

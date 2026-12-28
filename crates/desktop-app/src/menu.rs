@@ -425,7 +425,7 @@ fn persian_number(value: usize) -> String {
 const GOLD: Color = [1.0, 0.76, 0.36, 1.0];
 const GOLD_SOFT: Color = [1.0, 0.82, 0.52, 0.85];
 const GLASS: Color = [0.02, 0.025, 0.035, 0.62];
-const HAIRLINE: Color = [1.0, 1.0, 1.0, 0.22];
+const HAIRLINE: Color = [1.0, 1.0, 1.0, 0.18];
 const MUTED: Color = [0.86, 0.88, 0.92, 0.82];
 const CARDS: usize = 5;
 const MODES: [Mode; 8] = [
@@ -636,23 +636,36 @@ struct Stage {
     w: f32,
     h: f32,
     inset: f32,
+    /// Room kept clear at the top, in pixels.
+    top: f32,
+    /// Room kept clear above the home indicator, in pixels.
+    bottom: f32,
 }
 
 impl Stage {
     fn new(screen: &Screen, size: Vec2) -> Self {
         let s = (size.y / 1_080.0).min(size.x / 1_600.0);
         let inset = screen.touch.map_or(0.0, |m| m.left.max(m.right) * size.y);
+        let top = screen.touch.map_or(0.0, |m| m.top * size.y);
+        let bottom = screen.touch.map_or(0.0, |m| m.bottom * size.y);
         Self {
             s,
             w: size.x,
             h: size.y,
             inset,
+            top,
+            bottom,
         }
+    }
+
+    /// Bottom edge of the dock (fly button and carousel), above the home indicator.
+    fn dock_bottom(&self) -> f32 {
+        self.h - 86.0 * self.s - self.bottom
     }
 
     fn fly(&self) -> (Vec2, Vec2) {
         let s = self.s;
-        let low = vec2(56.0 * s + self.inset, self.h - 236.0 * s);
+        let low = vec2(56.0 * s + self.inset, self.dock_bottom() - 150.0 * s);
         (low, low + vec2(250.0 * s, 150.0 * s))
     }
 
@@ -664,13 +677,13 @@ impl Stage {
         let wide = (right - left - gap * (CARDS as f32 - 1.0)) / CARDS as f32;
         // Slot 0 is the rightmost card, following the right-to-left order.
         let x = right - wide - slot as f32 * (wide + gap);
-        let low = vec2(x, self.h - 236.0 * s);
-        (low, vec2(x + wide, self.h - 86.0 * s))
+        let low = vec2(x, self.dock_bottom() - 150.0 * s);
+        (low, vec2(x + wide, self.dock_bottom()))
     }
 
     fn arrow(&self, next: bool) -> (Vec2, Vec2) {
         let s = self.s;
-        let y = self.h - 196.0 * s;
+        let y = self.dock_bottom() - 110.0 * s;
         if next {
             let low = vec2(self.w - 128.0 * s - self.inset, y);
             (low, low + vec2(64.0 * s, 70.0 * s))
@@ -684,7 +697,10 @@ impl Stage {
         let s = self.s;
         let right = self.w - 56.0 * s - self.inset;
         let x = right - (index as f32 + 1.0) * 84.0 * s;
-        (vec2(x, 34.0 * s), vec2(x + 68.0 * s, 102.0 * s))
+        (
+            vec2(x, 34.0 * s + self.top),
+            vec2(x + 68.0 * s, 102.0 * s + self.top),
+        )
     }
 }
 
@@ -711,6 +727,28 @@ fn stat_bars(plane: &simulation::fleet::Aircraft) -> [(&'static str, f32); 4] {
 impl Stage {
     fn carousel_left(&self) -> f32 {
         372.0 * self.s + self.inset
+    }
+}
+
+/// White-to-gold fill (`#FFF8E7` -> `#F5B841`) drawn in thin slices.
+fn gold_gradient(canvas: &mut Canvas, low: Vec2, high: Vec2) {
+    const FROM: [f32; 3] = [1.0, 0.973, 0.906];
+    const TO: [f32; 3] = [0.961, 0.722, 0.255];
+    let steps = 24;
+    let width = high.x - low.x;
+    if width <= 0.0 {
+        return;
+    }
+    for i in 0..steps {
+        let t0 = i as f32 / steps as f32;
+        let t1 = (i as f32 + 1.0) / steps as f32;
+        let t = (t0 + t1) * 0.5;
+        let mix = |k: usize| FROM[k] + (TO[k] - FROM[k]) * t;
+        canvas.bar(
+            vec2(low.x + width * t0, low.y),
+            vec2(low.x + width * t1 + 0.5, high.y),
+            [mix(0), mix(1), mix(2), 1.0],
+        );
     }
 }
 
@@ -821,7 +859,7 @@ fn stat_icon(canvas: &mut Canvas, kind: usize, c: Vec2, s: f32, color: Color) {
 fn brand(canvas: &mut Canvas, stage: &Stage) {
     let s = stage.s;
     let x = 56.0 * s + stage.inset;
-    let y = 44.0 * s;
+    let y = 44.0 * s + stage.top;
     // Geometric wing emblem.
     let e = vec2(x, y + 6.0 * s);
     let wing = |flip: f32| {
@@ -855,24 +893,27 @@ fn brand(canvas: &mut Canvas, stage: &Stage) {
 
 fn credit(canvas: &mut Canvas, stage: &Stage) {
     let s = stage.s;
+    canvas.shadow = 0.6;
     canvas.text(
-        vec2(stage.w * 0.5, stage.h - 40.0 * s),
+        vec2(stage.w * 0.5, stage.h - 40.0 * s - stage.bottom),
         14.0 * s,
         Align::Centre,
         [0.9, 0.9, 0.92, 0.7],
         "ساخته‌شده توسط سیانت — cianet.ir  •  github.com/CiaNetIR/one-third",
     );
+    canvas.shadow = 0.0;
 }
 
 fn vignette(canvas: &mut Canvas, stage: &Stage) {
-    // Dark gradient on the far right edge only, for text contrast.
-    let steps = 24;
-    let width = 760.0 * stage.s;
+    // Very soft shade on the far right, only enough to read the floating text.
+    // It fades in smoothly (smoothstep) so no edge of a panel is ever visible.
+    let steps = 40;
+    let width = 900.0 * stage.s;
     for i in 0..steps {
         let t0 = i as f32 / steps as f32;
         let x0 = stage.w - width + width * t0;
         let x1 = stage.w - width + width * (i as f32 + 1.0) / steps as f32;
-        let a = 0.78 * t0 * t0;
+        let a = 0.40 * t0 * t0 * (3.0 - 2.0 * t0);
         canvas.bar(vec2(x0, 0.0), vec2(x1 + 1.0, stage.h), [0.0, 0.01, 0.02, a]);
     }
     // Gentle shade along the bottom for the carousel.
@@ -1057,26 +1098,39 @@ impl Screen {
                     },
                 );
                 canvas.weight = 0.15;
+                let room = (high.x - low.x) - 20.0 * s;
+                let mut size = 19.0 * s;
+                let width = Canvas::text_width(size, plane.persian);
+                if width > room {
+                    size *= room / width;
+                }
                 canvas.text(
                     vec2(mid, high.y - 58.0 * s),
-                    19.0 * s,
+                    size,
                     Align::Centre,
                     WHITE,
                     plane.persian,
                 );
                 canvas.weight = 0.12;
+                // Role subtitle; a queued model is marked quietly instead.
                 let ready = plane.status == ModelStatus::Dedicated;
-                let room = (high.x - low.x) - 18.0 * s;
-                let mut size = 12.0 * s;
-                while size > 8.0 * s && Canvas::text_width(size, plane.class) > room {
-                    size -= 0.5 * s;
+                let subtitle = if ready {
+                    plane.class
+                } else {
+                    "در صف مدل‌سازی"
+                };
+                let room = (high.x - low.x) - 20.0 * s;
+                let mut size = 13.0 * s;
+                let width = Canvas::text_width(size, subtitle);
+                if width > room {
+                    size *= room / width;
                 }
                 canvas.text(
                     vec2(mid, high.y - 28.0 * s),
                     size,
                     Align::Centre,
-                    if ready { GOLD_SOFT } else { MUTED },
-                    plane.class,
+                    if active { GOLD_SOFT } else { MUTED },
+                    subtitle,
                 );
                 let _ = chosen;
             }
@@ -1105,9 +1159,33 @@ impl Screen {
         let s = stage.s;
         let plane = &FLEET[index];
         let right = stage.w - 70.0 * s - stage.inset;
-        let mut y = 170.0 * s;
+        let mut y = 170.0 * s + stage.top;
+        canvas.shadow = 0.7;
         canvas.weight = 0.13;
         let badge = format!("{} • {}", plane.country, plane.class);
+        // Small faction diamond in front of the faction label.
+        let badge_width = Canvas::text_width(20.0 * s, &badge);
+        let d = vec2(right - badge_width - 20.0 * s, y + 13.0 * s);
+        let r = 8.0 * s;
+        canvas.outline(
+            &[
+                d + vec2(0.0, -r),
+                d + vec2(r, 0.0),
+                d + vec2(0.0, r),
+                d + vec2(-r, 0.0),
+            ],
+            1.8 * s,
+            GOLD,
+        );
+        canvas.fill(
+            &[
+                d + vec2(0.0, -r * 0.45),
+                d + vec2(r * 0.45, 0.0),
+                d + vec2(0.0, r * 0.45),
+                d + vec2(-r * 0.45, 0.0),
+            ],
+            GOLD_SOFT,
+        );
         canvas.text(vec2(right, y), 20.0 * s, Align::Right, GOLD_SOFT, &badge);
         y += 40.0 * s;
         let ready = plane.status == ModelStatus::Dedicated;
@@ -1137,7 +1215,15 @@ impl Screen {
         canvas.weight = 0.17;
         canvas.text(vec2(right, y), 64.0 * s, Align::Right, WHITE, plane.persian);
         y += 92.0 * s;
-        canvas.bar(vec2(right - 420.0 * s, y), vec2(right, y + 2.0 * s), GOLD);
+        // Glowing golden-white hairline under the aircraft name.
+        for (grow, alpha) in [(5.0, 0.10), (2.5, 0.22)] {
+            canvas.bar(
+                vec2(right - 420.0 * s, y + 1.0 * s - grow * s),
+                vec2(right, y + 1.0 * s + grow * s),
+                [1.0, 0.86, 0.55, alpha],
+            );
+        }
+        gold_gradient(canvas, vec2(right - 420.0 * s, y), vec2(right, y + 2.0 * s));
         y += 36.0 * s;
         for (i, (label, value)) in stat_bars(plane).into_iter().enumerate() {
             let icon = vec2(right - 16.0 * s, y + 12.0 * s);
@@ -1153,25 +1239,33 @@ impl Screen {
             let bar_right = right - 196.0 * s;
             let bar_left = right - 430.0 * s;
             let by = y + 13.0 * s;
+            // Thin dark translucent track with a faint top highlight.
             canvas.bar(
                 vec2(bar_left, by - 3.0 * s),
                 vec2(bar_right, by + 5.0 * s),
-                [0.05, 0.04, 0.03, 0.55],
-            );
-            let end = bar_left + (bar_right - bar_left) * value;
-            canvas.bar(
-                vec2(bar_left, by - 8.0 * s),
-                vec2(end, by + 10.0 * s),
-                [1.0, 0.78, 0.38, 0.28],
+                [0.0, 0.0, 0.0, 0.42],
             );
             canvas.bar(
-                vec2(bar_left, by - 3.0 * s),
-                vec2(end, by + 5.0 * s),
-                [1.0, 0.96, 0.86, 1.0],
+                vec2(bar_left, by + 4.0 * s),
+                vec2(bar_right, by + 5.0 * s),
+                [1.0, 1.0, 1.0, 0.14],
+            );
+            // The fill grows from the right, the reading start of Persian.
+            let end = bar_right - (bar_right - bar_left) * value;
+            canvas.bar(
+                vec2(end, by - 7.0 * s),
+                vec2(bar_right, by + 9.0 * s),
+                [1.0, 0.76, 0.32, 0.16],
+            );
+            gold_gradient(
+                canvas,
+                vec2(end, by - 3.0 * s),
+                vec2(bar_right, by + 5.0 * s),
             );
             y += 62.0 * s;
         }
         canvas.weight = 0.13;
+        canvas.shadow = 0.0;
     }
 }
 
@@ -1326,7 +1420,8 @@ impl Screen {
     fn draw_mode_info(&self, canvas: &mut Canvas, stage: &Stage, settings: &Settings) {
         let s = stage.s;
         let right = stage.w - 70.0 * s - stage.inset;
-        let mut y = 190.0 * s;
+        let mut y = 190.0 * s + stage.top;
+        canvas.shadow = 0.7;
         canvas.weight = 0.13;
         canvas.text(
             vec2(right, y),
@@ -1364,6 +1459,7 @@ impl Screen {
             WHITE,
             &format!("هواپیما: {aircraft}"),
         );
+        canvas.shadow = 0.0;
     }
 
     fn draw_style(&self, canvas: &mut Canvas, size: (u32, u32), settings: &Settings) {
@@ -1593,6 +1689,7 @@ mod tests {
                 screen = screen.with_touch(Margins {
                     left: margin,
                     right: margin,
+                    ..Margins::default()
                 });
             }
             let extent = vec2(size.0 as f32, size.1 as f32);

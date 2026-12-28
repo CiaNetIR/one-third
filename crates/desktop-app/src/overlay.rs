@@ -31,6 +31,10 @@ pub(crate) struct Ink {
 pub(crate) struct Margins {
     pub(crate) left: f32,
     pub(crate) right: f32,
+    /// Room under the status bar or the camera housing at the top.
+    pub(crate) top: f32,
+    /// Room above the home indicator at the bottom.
+    pub(crate) bottom: f32,
 }
 
 /// Horizontal text anchor.

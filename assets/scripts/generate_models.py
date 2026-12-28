@@ -30,6 +30,8 @@ from mathutils.bvhtree import BVHTree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import brand  # noqa: E402
 import fleet  # noqa: E402
+import fleet_wave2  # noqa: E402
+import fleet_wave3  # noqa: E402
 import cars  # noqa: E402
 import landmarks  # noqa: E402
 import sculpt as sculpt_kit  # noqa: E402
@@ -42,6 +44,12 @@ OUT = os.path.join(ROOT, "assets", "models")
 CG = 9.8  # station of the centre of mass
 SKIN_SIZE = 4096
 VOXEL = 0.0075  # resolution of the sculpted pilot
+# Tessellation of the two fighters that are drawn most: stations and ring
+# points of the body, pilot voxel, canopy grid, aerofoil points and spans.
+P_COUNT, P_RING, P_VOXEL = 90, 64, 0.013
+P_FOIL, P_SPANS, P_CANOPY, P_LOGO = 14, 5, (36, 32), 2.5
+B_COUNT, B_RING, B_VOXEL = 90, 64, 0.013
+B_FOIL, B_SPANS, B_CANOPY = 14, 5, (36, 32)
 ATLAS = 20.0  # metres covered by one side of the texture atlas
 TAU = math.tau
 
@@ -528,7 +536,7 @@ def hinge(sections, x0, x1, c):
     return tuple(ends[0]), tuple(ends[1] - ends[0])
 
 
-def flapped(b, name, sections, x0, x1, c, material, moving, spans=8):
+def flapped(b, name, sections, x0, x1, c, material, moving, spans=8, n=22):
     """Surface with a separate trailing-edge flap between two span stations."""
     inner = [q for q in sections if q[0] < x0 - 1e-6] + [interpolate(sections, x0)]
     middle = [interpolate(sections, x0)] + [q for q in sections if x0 < q[0] < x1] + [interpolate(sections, x1)]
@@ -537,17 +545,17 @@ def flapped(b, name, sections, x0, x1, c, material, moving, spans=8):
     for side, tag in ((1, "R"), (-1, "L")):
         flip = lambda part: [(side * q[0], *q[1:]) for q in part]
         if len(inner) > 1:
-            b.surface(f"{name}_in", flip(inner), material, spans=spans)
-        b.surface(f"{name}_mid", flip(middle), material, spans=spans, chord=(0.0, c - 0.004))
+            b.surface(f"{name}_in", flip(inner), material, spans=spans, n=n)
+        b.surface(f"{name}_mid", flip(middle), material, spans=spans, n=n, chord=(0.0, c - 0.004))
         if len(outer) > 1:
-            b.surface(f"{name}_out", flip(outer), material, spans=spans)
+            b.surface(f"{name}_out", flip(outer), material, spans=spans, n=n)
         # The axis always points right (or up), so equal angles mean the same.
         direction = np.array((side * axis[0], axis[1], axis[2]))
         if abs(direction[0]) > abs(direction[2]) and direction[0] < 0:
             direction = -direction
         with b.group(f"{moving}_{tag}", (side * pivot[0], *pivot[1:]), direction):
             b.surface(moving, flip([(q[0] + d, *q[1:]) for q, d in zip(middle, [0.012] + [0] * (len(middle) - 2) + [-0.012])]),
-                      material, spans=spans, chord=(c + 0.004, 1.0))
+                      material, n=n, spans=spans, chord=(c + 0.004, 1.0))
 
 
 def landing_gear(b, mats, bays, mains):
@@ -646,11 +654,10 @@ def landing_gear(b, mats, bays, mains):
                 b.rod("arm", (edge[0] + side * 0.24, edge[1] + ds, edge[2] + 0.03), (edge[0] + side * 0.05, edge[1] + ds, edge[2] + 0.22), 0.018, chrome, 10)
 
 
-def canopy(b, table, glass, frame):
+def canopy(b, table, glass, frame, steps=52, n=48):
     t = np.array(table)
-    s = np.linspace(t[0, 0], t[-1, 0], 52)
+    s = np.linspace(t[0, 0], t[-1, 0], steps)
     w, h, z = (smooth_interp(t[:, 0], t[:, k], s) for k in (1, 2, 3))
-    n = 48
     arch = lambda i, g: [
         pt(g * w[i] * math.cos(math.pi * k / n), s[i], z[i] + g * h[i] * math.sin(math.pi * k / n) ** 0.85) for k in range(n + 1)
     ]
@@ -675,7 +682,7 @@ def canopy(b, table, glass, frame):
     b.mesh("bow", v, f, frame)
 
 
-def crew(b, s, z, mats, hole):
+def crew(b, s, z, mats, hole, voxel=VOXEL):
     """Cockpit tub, ejection seat, pilot, displays and head-up display.
 
     The origin of everything inside is the centre of the pilot's helmet.
@@ -685,7 +692,7 @@ def crew(b, s, z, mats, hole):
     dark, trim = mats["dark"], mats["rubber"]
     well(b, "tub", hole, o.z - 1.12, mats["tub"])
     sculpt_kit.ejection_seat(b, o, mats)
-    sculpt_kit.pilot(b, o, mats, VOXEL)
+    sculpt_kit.pilot(b, o, mats, voxel)
     for side in (-1, 1):
         b.box("console", at(side * 0.355, 0.24, -0.80), (0.13, 0.86, 0.32), dark, bevel=0.015)
         for i in range(7):
@@ -1395,7 +1402,7 @@ def build_player():
         (10.08, 11.22, 213, 259),
         (10.08, 11.22, 281, 298),
         (10.08, 11.22, 242, 259),
-    ], (2.4, mats["radome"]))
+    ], (2.4, mats["radome"]), count=P_COUNT, n=P_RING)
     radome_details(b, 2.4, 0.66, 0.44, 0.40, -0.13, -0.03, mats)
     for side in (1, -1):
         intake(b, f"intake{side}", side,
@@ -1405,19 +1412,19 @@ def build_player():
         b.lathe(f"nacelle{side}", [(12.8, 0.55), (14.5, 0.78), (16.4, 0.8), (17.5, 0.74)], (side * 0.95, 0.06), skin, 36)
         with b.group(f"nozzle_{'R' if side > 0 else 'L'}", pt(side * 0.95, 17.5, 0.06), (1, 0, 0)):
             nozzle(b, f"nozzle{side}", side * 0.95, 0.06, 18.05, 0.66, mats["petal"], mats["hot"])
-    flapped(b, "wing", WING, 2.05, 6.2, 0.80, skin, "flap")
-    flapped(b, "tail", TAIL, 1.78, 2.88, 0.70, skin, "rudder")
+    flapped(b, "wing", WING, 2.05, 6.2, 0.80, skin, "flap", spans=P_SPANS, n=P_FOIL)
+    flapped(b, "tail", TAIL, 1.78, 2.88, 0.70, skin, "rudder", spans=P_SPANS, n=P_FOIL)
     for side, tag in ((1, "R"), (-1, "L")):
         with b.group(f"stab_{tag}", pt(side * 1.8, 17.35, 0.02), (1, 0, 0)):
-            b.surface("stab", [(side * x, *rest) for x, *rest in STAB], skin)
+            b.surface("stab", [(side * x, *rest) for x, *rest in STAB], skin, n=P_FOIL, spans=P_SPANS)
             b.rod("spindle", pt(side * 1.62, 17.35, 0.02), pt(side * 1.95, 17.35, 0.02), 0.10, mats["metal"], 20)
     mats["skin"] = skin
     landing_gear(b, mats, patches[1:4], patches[4:6])
     canopy(b, [
         (2.75, 0.04, 0.02, 0.40), (3.4, 0.36, 0.36, 0.44), (4.3, 0.52, 0.72, 0.46),
         (5.2, 0.54, 0.80, 0.47), (6.2, 0.44, 0.58, 0.55), (7.2, 0.08, 0.12, 0.72),
-    ], glass, mats["rubber"])
-    crew(b, 4.75, 0.56, mats, patches[0])
+    ], glass, mats["rubber"], steps=P_CANOPY[0], n=P_CANOPY[1])
+    crew(b, 4.75, 0.56, mats, patches[0], P_VOXEL)
     for side in (1, -1):
         for x in (3.0, 4.7):
             s = 9.4 + (x - 3.0) * 0.8
@@ -1470,13 +1477,13 @@ def build_player():
         q = interpolate(TAIL, 2.28)
         middle = Vector(pt(side * q[0], q[2] + 0.37 * (q[3] - q[2]), q[1]))
         for way in (side, -side):
-            brand.banner(b, inks, brand.onto(fins, middle, (0, way, 0), up, 0.5), 0.47)
+            brand.banner(b, inks, brand.onto(fins, middle, (0, way, 0), up, 0.5), 0.47, step=0.07 * P_LOGO)
     body = brand.surface_of([p for p in b.parts if p.name.startswith("body")])
     for side in (1, -1):
-        brand.title(b, inks, brand.onto(body, pt(side * 0.6, 4.72, -0.26), (0, side, 0), (0, 0, 1), 2.0), 0.32, lift=0.007, step=0.06)
+        brand.title(b, inks, brand.onto(body, pt(side * 0.6, 4.72, -0.26), (0, side, 0), (0, 0, 1), 2.0), 0.32, lift=0.007, step=0.06 * P_LOGO)
     wings = brand.surface_of([p for p in b.parts if p.name.startswith("wing")])
     for side in (1, -1):
-        brand.title(b, inks, brand.onto(wings, pt(side * 3.95, 11.15, 0.1), (1, 0, 0), (0, 1, 0), 2.0), 0.62, lift=0.009, step=0.1)
+        brand.title(b, inks, brand.onto(wings, pt(side * 3.95, 11.15, 0.1), (1, 0, 0), (0, 1, 0), 2.0), 0.62, lift=0.009, step=0.1 * P_LOGO)
     b.box("blade", pt(0, 8.4, 0.92), (0.025, 0.34, 0.2), skin, (0.35, 0, 0), 0.008)
     b.box("blade", pt(0, 7.6, -0.92), (0.025, 0.3, 0.18), skin, (-0.35, 0, 0), 0.008)
     return b
@@ -1511,7 +1518,7 @@ def build_bandit():
         (14.5, 1.15, 0.50, 0.30, 0.12, 2.4, 3.0),
         (17.5, 0.62, 0.32, 0.28, 0.06, 2.6, 2.6),
         (20.6, 0.14, 0.13, 0.13, 0.02, 2.2, 2.2),
-    ], skin, [(4.55, 6.75, 62, 118)], (1.9, mats["radome"]))
+    ], skin, [(4.55, 6.75, 62, 118)], (1.9, mats["radome"]), count=B_COUNT, n=B_RING)
     radome_details(b, 1.9, 0.53, 0.50, 0.47, -0.38, -0.17, mats)
     for side in (1, -1):
         intake(b, f"intake{side}", side,
@@ -1520,14 +1527,14 @@ def build_bandit():
                skin, mats["dark"], 0.9)
         b.lathe(f"nacelle{side}", [(11.6, 0.4), (13.2, 0.68), (15.5, 0.76), (18.3, 0.70)], (side * 1.2, -0.1), skin, 36)
         nozzle(b, f"nozzle{side}", side * 1.2, -0.1, 18.9, 0.62, mats["petal"], mats["hot"])
-    b.mirrored(b.surface, "wing", BANDIT_WING, skin)
-    b.mirrored(b.surface, "tail", BANDIT_TAIL, skin)
-    b.mirrored(b.surface, "stab", BANDIT_STAB, skin)
+    b.mirrored(b.surface, "wing", BANDIT_WING, skin, n=B_FOIL, spans=B_SPANS)
+    b.mirrored(b.surface, "tail", BANDIT_TAIL, skin, n=B_FOIL, spans=B_SPANS)
+    b.mirrored(b.surface, "stab", BANDIT_STAB, skin, n=B_FOIL, spans=B_SPANS)
     canopy(b, [
         (3.5, 0.05, 0.02, 0.52), (4.2, 0.36, 0.36, 0.60), (5.0, 0.47, 0.60, 0.68),
         (5.8, 0.47, 0.62, 0.76), (6.8, 0.38, 0.42, 0.86), (7.8, 0.08, 0.1, 1.05),
-    ], glass, mats["rubber"])
-    crew(b, 5.45, 0.74, mats, patches[0])
+    ], glass, mats["rubber"], steps=B_CANOPY[0], n=B_CANOPY[1])
+    crew(b, 5.45, 0.74, mats, patches[0], B_VOXEL)
     for side in (1, -1):
         for x in (3.3, 5.0):
             s = 11.0 + (x - 3.3) * 0.8
@@ -2236,6 +2243,9 @@ def export(b, uv, lods):
             ob.data.transform(pose.inverted())
             ob.matrix_world = pose
     bpy.context.view_layer.update()
+    if b.name in LEAN_LOD0:
+        lean_lod0(b, LEAN_LOD0[b.name])
+        bpy.context.view_layer.update()
     count = lambda obs: sum(len(p.vertices) - 2 for ob in obs for p in ob.data.polygons)
     triangles = [count(b.parts)]
     for level, (ratio, small) in enumerate(lods, 1):
@@ -2243,6 +2253,26 @@ def export(b, uv, lods):
         triangles.append(count(copies))
     size = write(b, OUT)
     print(f"MODEL {b.name}: {triangles} triangles per level, {size} bytes")
+
+
+# Share of triangles kept in LOD0 of the two fighters, and the parts that keep
+# every triangle: nozzles (exact exit), pylons and rail launchers (exact weapon
+# stations) and the logo lettering.
+LEAN_LOD0 = {"player_jet": 0.17, "bandit_jet": 0.16}
+LEAN_KEEP = ("nozzle", "launcher", "logo_", "petal", "hot")
+
+
+def lean_lod0(b, ratio):
+    """Collapses LOD0 of a fighter for phones, leaving the attachment parts whole."""
+    for ob in b.parts:
+        if any(tag in ob.name for tag in LEAN_KEEP) or len(ob.data.polygons) < 48:
+            continue
+        ob.modifiers.new("decimate", "DECIMATE").ratio = ratio
+        bpy.context.view_layer.update()
+        lean = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+        ob.modifiers.clear()
+        lean.validate(clean_customdata=False)
+        ob.data = lean
 
 
 def tree(kind):
@@ -2266,6 +2296,8 @@ MODELS = {
     **world_models.models(sys.modules[__name__]),
     **landmarks.models(sys.modules[__name__]),
     **fleet.models(sys.modules[__name__]),
+    **fleet_wave2.models(sys.modules[__name__]),
+    **fleet_wave3.models(sys.modules[__name__]),
 }
 
 

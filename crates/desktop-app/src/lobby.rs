@@ -811,6 +811,7 @@ mod tests {
                     lobby.set_touch(Margins {
                         left: notch,
                         right: notch,
+                        ..Margins::default()
                     });
                 }
                 let extent = vec2(size.0 as f32, size.1 as f32);

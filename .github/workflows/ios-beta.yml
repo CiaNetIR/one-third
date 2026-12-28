@@ -66,7 +66,7 @@ jobs:
           "$RUNNER_TEMP/$BLENDER/blender" --background --factory-startup --python assets/scripts/generate_models.py
       - name: Check the models
         run: |
-          for name in player_jet bandit_jet missile missile_radar cockpit airbase hangar tower tank truck airliner spacecraft space_station milad_tower azadi_tower terminal persepolis mosque bushehr_harbour f14_tomcat f22_raptor su57_felon b2_spirit sr71_blackbird x99_phantom tree_oak tree_pine tree_shrub; do
+          for name in player_jet bandit_jet missile missile_radar cockpit airbase hangar tower tank truck airliner spacecraft space_station milad_tower azadi_tower terminal persepolis mosque bushehr_harbour f14_tomcat f22_raptor su57_felon b2_spirit sr71_blackbird x99_phantom f15_eagle f16_falcon fa18_hornet f35_lightning f5_tiger f4_phantom a10_warthog b1b_lancer b52_stratofortress b21_raider mig29_fulcrum mig31_foxhound su27_flanker su30_flanker su33_flanker su35_flanker rafale typhoon gripen mirage_2000 tornado j10c j20_mighty_dragon j35 f2 x15 x43a x51a_waverider tree_oak tree_pine tree_shrub; do
             test -s "assets/models/$name.gltf"
           done
           ls -l assets/models
@@ -119,7 +119,7 @@ jobs:
           otool -L "$app/AirDominion"
           plutil -p "$app/Info.plist"
           [ "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = ir.cianet.airdominion ]
-          [ "$(ls "$app"/assets/models/*.gltf | wc -l)" -eq 28 ]
+          [ "$(ls "$app"/assets/models/*.gltf | wc -l)" -eq 56 ]
           test -s "$app/AppIcon60x60@2x.png"
           test -s "$app/AppIcon60x60@3x.png"
       - name: Pack
@@ -194,7 +194,16 @@ jobs:
           path: dist
       - name: Publish the prerelease
         run: |
+          set -euo pipefail
           version="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          tag="$version-ios-beta$BETA"
+          shopt -s nullglob
+          ipas=(dist/*.ipa)
+          if [ "${#ipas[@]}" -ne 1 ] || [ ! -s dist/SHA256SUMS.txt ]; then
+            echo "::error::Expected one .ipa and SHA256SUMS.txt in the downloaded artifact."
+            ls -la dist || true
+            exit 1
+          fi
           (cd dist && sha256sum --check SHA256SUMS.txt)
           cat > notes.md <<'NOTES'
           Unsigned beta for iPhone and iPad with iOS 16 or newer. It runs on Metal and is played with touch controls.
@@ -221,4 +230,107 @@ jobs:
 
           If the game is slow, lower **وضوح تصویر** (3D resolution) in the menu. To report a problem, send air-dominion.log from the folder AIR DOMINION in the Files app.
           NOTES
-          gh release create "$version-ios-beta$BETA" dist/* --prerelease --latest=false --target "$GITHUB_SHA" --title "AIR DOMINION $version for iOS, beta $BETA" --notes-file notes.md
+          assets=("${ipas[0]}" dist/SHA256SUMS.txt)
+
+          # Repeat a GitHub API call a few times when it fails for a transient reason.
+          retry() {
+            local n=1
+            until "$@"; do
+              if [ "$n" -ge 4 ]; then return 1; fi
+              echo "Attempt $n failed; retrying in $((n * 5)) s."
+              sleep $((n * 5))
+              n=$((n + 1))
+            done
+          }
+
+          # A published release of this beta is never overwritten. A draft or a
+          # release that misses an asset (for example after an interrupted
+          # upload) is completed, and an asset that is already there stays.
+          finish_existing() {
+            local draft present name file missing=()
+            draft=$(gh release view "$tag" --json isDraft --jq .isDraft)
+            present=$(gh release view "$tag" --json assets --jq '.assets[].name')
+            for file in "${assets[@]}"; do
+              name=$(basename "$file")
+              if grep -qxF "$name" <<<"$present"; then
+                echo "$name is already attached to $tag."
+              else
+                missing+=("$file")
+              fi
+            done
+            if [ "${#missing[@]}" -gt 0 ]; then
+              retry gh release upload "$tag" "${missing[@]}"
+            fi
+            if [ "$draft" = "true" ]; then
+              retry gh release edit "$tag" --draft=false --prerelease --latest=false
+            fi
+            present=$(gh release view "$tag" --json assets --jq '.assets[].name')
+            for file in "${assets[@]}"; do
+              grep -qxF "$(basename "$file")" <<<"$present"
+            done
+            echo "$tag is published: $(gh release view "$tag" --json url --jq .url)"
+          }
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag already exists."
+            finish_existing
+            exit 0
+          fi
+
+          # GitHub refuses (HTTP 403: Resource not accessible by integration) to
+          # create a release whose --target commit changed a file under
+          # .github/workflows compared with the default branch, unless that
+          # commit is the head of a branch or has a tag. GITHUB_TOKEN cannot get
+          # the workflows permission this needs. So when main moved on with a
+          # workflow change while this build ran, tag the head of the default
+          # branch instead and name the built commit in the notes.
+          target="$GITHUB_SHA"
+          default_branch=$(retry gh api "repos/$GITHUB_REPOSITORY" --jq .default_branch)
+          head_sha=$(retry gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$default_branch" --jq .object.sha)
+          if [ "$head_sha" != "$GITHUB_SHA" ]; then
+            built_wf=$(retry gh api "repos/$GITHUB_REPOSITORY/git/trees/$GITHUB_SHA:.github/workflows" --jq .sha)
+            head_wf=$(retry gh api "repos/$GITHUB_REPOSITORY/git/trees/$head_sha:.github/workflows" --jq .sha)
+            if [ "$built_wf" != "$head_wf" ]; then
+              is_ref=false
+              for kind in heads tags; do
+                if retry gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/$kind" \
+                    --jq '.[] | select(.object.type == "commit") | .object.sha' | grep -qxF "$GITHUB_SHA"; then
+                  is_ref=true
+                fi
+              done
+              if [ "$is_ref" = false ]; then
+                target="$head_sha"
+                {
+                  printf '\nBuilt from commit %s.\n' "$GITHUB_SHA"
+                  printf 'The tag points at %s, the head of %s when this beta was published, because .github/workflows changed after the build and GitHub Actions cannot tag the older commit.\n' "$head_sha" "$default_branch"
+                } >> notes.md
+                echo "::notice::.github/workflows differs between $GITHUB_SHA and $default_branch@$head_sha; the release tag will point at $head_sha."
+              fi
+            fi
+          fi
+
+          created=false
+          for attempt in 1 2 3 4; do
+            if gh release create "$tag" "${assets[@]}" --prerelease --latest=false --target "$target" \
+                --title "AIR DOMINION $version for iOS, beta $BETA" --notes-file notes.md; then
+              created=true
+              break
+            fi
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "$tag exists after the failed attempt; completing it."
+              finish_existing
+              created=true
+              break
+            fi
+            if [ "$target" != "$head_sha" ]; then
+              # main may have moved while this step ran; tag its current head.
+              head_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$default_branch" --jq .object.sha || echo "$head_sha")
+              echo "::warning::Creating $tag at $target failed; retrying with --target $head_sha."
+              target="$head_sha"
+            fi
+            sleep $((attempt * 5))
+          done
+          if [ "$created" != true ]; then
+            echo "::error::Could not publish $tag."
+            exit 1
+          fi

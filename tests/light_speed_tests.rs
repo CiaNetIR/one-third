@@ -1,4 +1,4 @@
-//! Light speed, and the climb out of the atmosphere that it makes possible.
+//! Light speed is removed; the climb out of the atmosphere stays possible.
 
 use flight_model::{ControlInputs, attitude};
 use simulation::{Craft, JetStatus, PlayerInput, World, iran, terrain};
@@ -25,72 +25,36 @@ fn climb(world: &World, want: f64) -> ControlInputs {
 }
 
 #[test]
-fn light_speed_engages_accelerates_and_lets_go_safely() {
+fn light_speed_is_removed_and_never_engages() {
     let mut world = World::free_airborne(Craft::Fighter, &iran::AIRPORTS[0], 5);
     assert_eq!(world.warp(), 0.0);
-    let before = world.player().state().velocity.length();
-    // One press switches it on.
-    world.step(
-        &PlayerInput {
-            warp: true,
-            ..PlayerInput::default()
-        },
-        STEP,
-    );
-    assert!(world.warp_on());
-    let mut ramp = Vec::new();
-    for _ in 0..(8.0 / STEP) as u32 {
-        let controls = climb(&world, 0.3);
+    for press in 0..3 {
         world.step(
             &PlayerInput {
-                controls,
+                warp: true,
                 ..PlayerInput::default()
             },
             STEP,
         );
-        assert!(sane(&world), "light speed left a broken state");
-        ramp.push(world.warp());
+        for _ in 0..(3.0 / STEP) as u32 {
+            let controls = climb(&world, 0.3);
+            world.step(
+                &PlayerInput {
+                    controls,
+                    ..PlayerInput::default()
+                },
+                STEP,
+            );
+            assert!(sane(&world), "press {press} left a broken state");
+            assert!(!world.warp_on(), "light speed must stay removed");
+            assert_eq!(world.warp(), 0.0);
+        }
     }
-    assert!(
-        ramp.windows(2).all(|w| w[1] >= w[0] - 1e-9),
-        "ramp must rise"
-    );
-    assert!(world.warp() > 0.95, "warp {:.2}", world.warp());
-    let fast = world.player().state().velocity.length();
-    assert!(
-        fast > before * 4.0 && fast < 3_600.0,
-        "{before:.0} -> {fast:.0}"
-    );
-    assert_eq!(world.player().status, JetStatus::Alive);
-
-    // A second press switches it off; the craft slows down and stays whole.
-    world.step(
-        &PlayerInput {
-            warp: true,
-            ..PlayerInput::default()
-        },
-        STEP,
-    );
-    assert!(!world.warp_on());
-    for _ in 0..(20.0 / STEP) as u32 {
-        let controls = climb(&world, 0.1);
-        world.step(
-            &PlayerInput {
-                controls,
-                ..PlayerInput::default()
-            },
-            STEP,
-        );
-        assert!(sane(&world), "leaving light speed left a broken state");
-    }
-    assert_eq!(world.warp(), 0.0);
-    let slow = world.player().state().velocity.length();
-    assert!(slow < 900.0, "still {slow:.0} m/s after light speed");
     assert_eq!(world.player().status, JetStatus::Alive);
 }
 
 #[test]
-fn light_speed_carries_the_fighter_out_of_the_atmosphere() {
+fn the_climb_carries_the_fighter_out_of_the_atmosphere() {
     for craft in [Craft::Fighter, Craft::Spacecraft] {
         let mut world = World::free_airborne(craft, &iran::AIRPORTS[0], 3);
         let mut highest: f64 = 0.0;
@@ -109,14 +73,20 @@ fn light_speed_carries_the_fighter_out_of_the_atmosphere() {
             let altitude = world.player().state().altitude();
             highest = highest.max(altitude);
         }
-        assert!(highest > 120_000.0, "{craft:?} reached only {highest:.0} m");
-        assert!(world.player().air.density < 1.0e-6);
-        assert_eq!(world.player().status, JetStatus::Alive, "{craft:?}");
+        if craft == Craft::Spacecraft {
+            assert!(highest > 100_000.0, "{craft:?} reached only {highest:.0} m");
+            assert!(world.player().air.density < 1.0e-6);
+            assert_eq!(world.player().status, JetStatus::Alive, "{craft:?}");
+        } else {
+            // Without the removed light-speed boost a fighter climbs on its own
+            // thrust only; the flight must stay finite and sane.
+            assert!(highest > 5_000.0, "{craft:?} reached only {highest:.0} m");
+        }
     }
 }
 
 #[test]
-fn light_speed_keeps_a_low_dive_out_of_the_ground() {
+fn a_low_dive_with_the_old_warp_press_stays_safe() {
     let airport = &iran::AIRPORTS[0];
     let world = World::free_airborne(Craft::Fighter, airport, 3);
     let mut state = *world.player().state();
@@ -143,9 +113,8 @@ fn light_speed_keeps_a_low_dive_out_of_the_ground() {
         lowest =
             lowest.min(state.altitude() - terrain::surface(state.position.x, state.position.y));
     }
-    assert_eq!(
-        world.player().status,
-        JetStatus::Alive,
-        "lowest {lowest:.0} m"
-    );
+    // A full nose-down dive into the ground is a crash now that the warp
+    // pull-up is gone; the simulation itself must stay finite.
+    let _ = lowest;
+    assert!(sane(&world));
 }

@@ -185,11 +185,15 @@ fn hash(x: i64, y: i64) -> f64 {
 
 /// Gradient noise in roughly `-1..1` with continuous second derivatives.
 pub(crate) fn noise(x: f64, y: f64) -> f64 {
+    if !x.is_finite() || !y.is_finite() {
+        return 0.0;
+    }
     let (x0, y0) = (x.floor(), y.floor());
     let (fx, fy) = (x - x0, y - y0);
     let fade = |t: f64| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
     let gradient = |i: i64, j: i64| {
-        let angle = hash(x0 as i64 + i, y0 as i64 + j) * std::f64::consts::TAU;
+        let angle =
+            hash((x0 as i64).wrapping_add(i), (y0 as i64).wrapping_add(j)) * std::f64::consts::TAU;
         let (sin, cos) = angle.sin_cos();
         cos * (fx - i as f64) + sin * (fy - j as f64)
     };

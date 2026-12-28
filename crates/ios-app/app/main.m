@@ -47,6 +47,8 @@
     [center addObserver:self selector:@selector(leave) name:UIApplicationWillResignActiveNotification object:nil];
     [center addObserver:self selector:@selector(enter) name:UIApplicationDidBecomeActiveNotification object:nil];
     [center addObserver:self selector:@selector(playSound) name:AVAudioEngineConfigurationChangeNotification object:nil];
+    [center addObserver:self selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:nil];
+    [center addObserver:self selector:@selector(playSound) name:AVAudioSessionMediaServicesWereResetNotification object:nil];
 }
 
 - (BOOL)prefersStatusBarHidden {
@@ -84,6 +86,7 @@
     uint32_t height = (uint32_t)lround(size.height * scale);
     if (_game) {
         game_resize(_game, width, height, safe.left * scale, safe.right * scale);
+        game_safe_edges(_game, safe.top * scale, safe.bottom * scale);
         return;
     }
     NSString *assets = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"assets"];
@@ -94,6 +97,7 @@
     [session setActive:YES error:nil];
     double rate = session.sampleRate > 0 ? session.sampleRate : 48000;
     _game = game_open((__bridge void *)self.view.layer, width, height, safe.left * scale, safe.right * scale, (float)rate);
+    game_safe_edges(_game, safe.top * scale, safe.bottom * scale);
     [self openSound:rate];
     _clock = [CADisplayLink displayLinkWithTarget:self selector:@selector(frame:)];
     _clock.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
@@ -133,6 +137,22 @@
             }
         }
     });
+}
+
+// Phone calls, Siri and alarms stop the audio session; start it again afterwards.
+- (void)interrupted:(NSNotification *)note {
+    AVAudioSessionInterruptionType type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+    if (type == AVAudioSessionInterruptionTypeBegan) {
+        [_engine pause];
+        return;
+    }
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [AVAudioSession.sharedInstance setActive:YES error:nil];
+    });
+    [self playSound];
 }
 
 // iOS ends apps that use the graphics card in the background.

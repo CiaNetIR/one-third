@@ -269,6 +269,24 @@ impl Jet {
         -p.z - terrain::surface(p.x, p.y)
     }
 
+    /// Hull points checked against the ground.
+    ///
+    /// Hangar aircraft use the fighter hull with the wing tips moved in to the
+    /// aircraft's own half span, so a small experimental aircraft is not
+    /// destroyed by a wing tip it does not have.
+    fn ground_hull(&self) -> [DVec3; 6] {
+        let mut hull = self.craft.hull();
+        if let Some(index) = self.fleet {
+            let half_span = (crate::fleet::aircraft(index).span * 0.5).clamp(0.6, 6.8);
+            for point in &mut hull {
+                if point.y.abs() > half_span {
+                    point.y = half_span * point.y.signum();
+                }
+            }
+        }
+        hull
+    }
+
     /// Whether the ground has been struck by something other than the wheels.
     pub(crate) fn struck_ground(&self) -> bool {
         let state = self.state();
@@ -281,7 +299,7 @@ impl Jet {
         }
         self.gear.loads().sink_rate > MAX_SINK_RATE
             || (self.on_ground() && !terrain::on_airfield(state.position.x, state.position.y))
-            || self.craft.hull().into_iter().any(touches)
+            || self.ground_hull().into_iter().any(touches)
     }
 
     /// Current rigid-body state.
@@ -303,6 +321,27 @@ impl Jet {
         }
     }
 
+    /// Weapons loadout of this aircraft, accounting for any fitted hangar model.
+    pub fn loadout(&self) -> Loadout {
+        self.fleet
+            .map(|index| crate::fleet::aircraft(index).loadout())
+            .unwrap_or_else(|| self.craft.loadout())
+    }
+
+    /// Whether the aircraft carries any gun, missile or countermeasure.
+    pub fn carries_weapons(&self) -> bool {
+        let loadout = self.loadout();
+        loadout.rounds > 0 || loadout.infrared > 0 || loadout.radar > 0 || loadout.flares > 0
+    }
+
+    /// Whether thrusters steer this aircraft where the air is too thin.
+    pub fn has_thrusters(&self) -> bool {
+        self.craft.has_thrusters()
+            || self
+                .fleet
+                .is_some_and(|i| crate::fleet::aircraft(i).reaches_space())
+    }
+
     /// Gives the aircraft the flight profile, fuel and weapons of a hangar
     /// aircraft, keeping its position.
     pub fn fit_aircraft(&mut self, index: usize) {
@@ -316,12 +355,26 @@ impl Jet {
         if let Ok(tank) = FuelTank::full(plane.fuel) {
             self.fuel = tank;
         }
+        if let Ok(mass) = self.airframe.mass_properties(self.fuel.remaining()) {
+            self.body.set_mass_properties(mass);
+        }
+        // Gear sized for this aircraft's mass, span and role (audio-physics balance).
+        let extended = self.gear.is_down();
+        self.gear = plane.landing_gear(extended);
         let loadout = plane.loadout();
         self.gun = RotaryCannon::new(loadout.rounds, loadout.round_damage, 7);
         self.infrared = loadout.infrared;
         self.radar = loadout.radar;
         self.flares = loadout.flares;
-        let state = *self.state();
+        if self.infrared == 0 && self.radar > 0 {
+            self.selected = WeaponKind::RadarMissile;
+        }
+        let mut state = *self.state();
+        if extended && self.height() < 5.0 {
+            let weight = self.mass() * STANDARD_GRAVITY;
+            let ground = terrain::surface(state.position.x, state.position.y);
+            state.position.z = -(ground + self.gear.parked_height(weight));
+        }
         self.relocate(state);
     }
 
@@ -418,7 +471,7 @@ impl Jet {
         self.actuators = 1.0;
         let capacity = self.fuel.capacity();
         self.fuel = FuelTank::full(capacity).expect("capacity was validated");
-        let loadout = self.craft.loadout();
+        let loadout = self.loadout();
         self.gun.reload(600, loadout.rounds);
         self.infrared = loadout.infrared;
         self.radar = loadout.radar;
@@ -427,7 +480,7 @@ impl Jet {
 
     /// Fills the gun, the rails and the dispensers in the air.
     pub(crate) fn rearm(&mut self) {
-        let loadout = self.craft.loadout();
+        let loadout = self.loadout();
         self.gun.reload(loadout.rounds, loadout.rounds);
         self.infrared = loadout.infrared;
         self.radar = loadout.radar;
@@ -455,10 +508,14 @@ impl Jet {
         let mass = self.mass();
 
         let mut loads = ForceAccumulator::new();
-        if self.craft.has_thrusters() && !falling {
+        if self.has_thrusters() && !falling {
             let gravity = space::gravity(state.altitude());
             self.body.set_gravity(gravity * STANDARD_GRAVITY);
-            let engine = self.engine.state().thrust * space::throttling(&self.air);
+            let engine = if self.craft.has_thrusters() {
+                self.engine.state().thrust * space::throttling(&self.air)
+            } else {
+                self.engine.state().thrust
+            };
             loads.add_force(DVec3::X * engine);
             if !self.on_ground() {
                 let inertia = self.body.mass_properties().inertia();

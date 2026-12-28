@@ -53,6 +53,10 @@ pub(crate) fn run(options: &Options) -> Result<(), String> {
         0.0
     };
     let mut flow = Flow::new(options.size, (notch, notch), options.seed);
+    if phone && notch > 0.0 {
+        // A home indicator takes about a twentieth of the height.
+        flow.set_edges(0.0, options.size.1 as f32 * 0.055);
+    }
     if options.scene == "touch-lan" {
         flow.show_lobby(Lobby::sample());
     } else if phone && options.scene != "touch-menu" {
@@ -473,12 +477,8 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
             Session::launch(&mission, seed, 0.4)
         }
         "menu" | "touch-menu" | "lan" | "touch-lan" => {
-            let mission = Mission {
-                fleet: Some(33),
-                ..Mission::default()
-            };
-            let mut session = Session::preview(&mission, seed);
-            fly(&mut session, |s| (s.time() < 2.0).then(Controls::default));
+            let mut session = Session::preview(&Mission::default(), seed);
+            fly(&mut session, |s| (s.time() < 4.0).then(Controls::default));
             return Ok(session);
         }
         _ => {

@@ -7,7 +7,9 @@
 
 mod synth;
 
-pub use synth::{ROAR_PEAK, Shot, Synth, SynthInput, mach_wave_directivity, shock_noise_peak};
+pub use synth::{
+    EngineTimbre, ROAR_PEAK, Shot, Synth, SynthInput, mach_wave_directivity, shock_noise_peak,
+};
 
 use std::fmt;
 

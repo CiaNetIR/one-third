@@ -110,7 +110,7 @@ impl Seat {
     fn of(session: &Session) -> Self {
         if session.world.driving().is_some() {
             Self::Car
-        } else if session.world.player().craft == Craft::Fighter {
+        } else if session.world.player().craft == Craft::Fighter && session.world.is_armed() {
             Self::Fighter
         } else {
             Self::Civil
@@ -123,7 +123,8 @@ impl Seat {
             Key::Pause | Key::Camera => true,
             // Cars are gone: the old enter button is never shown.
             Key::Enter => false,
-            Key::Warp => self != Self::Car,
+            // Light speed was removed from the game.
+            Key::Warp => false,
             Key::Gun | Key::Missile | Key::Flares | Key::Target | Key::Weapon => {
                 self == Self::Fighter
             }
@@ -153,6 +154,8 @@ struct Pads {
     unit: f32,
     /// Units that the notch and the rounded corners take on the left and right.
     insets: (f32, f32),
+    /// Units kept clear at the top and above the home indicator.
+    edges: (f32, f32),
     seat: Seat,
     fingers: Vec<(u64, Hold)>,
     pressed: Vec<Key>,
@@ -171,6 +174,7 @@ impl Pads {
             size: size / unit,
             unit,
             insets: (insets.0 / unit, insets.1 / unit),
+            edges: (0.0, 0.0),
             seat: Seat::Fighter,
             fingers: Vec::new(),
             pressed: Vec::new(),
@@ -185,14 +189,21 @@ impl Pads {
         Margins {
             left: self.insets.0 / self.size.y,
             right: self.insets.1 / self.size.y,
+            top: self.edges.0 / self.size.y,
+            bottom: self.edges.1 / self.size.y,
         }
+    }
+
+    /// Lowest line that controls may use, above the home indicator.
+    fn floor(&self) -> f32 {
+        self.size.y - self.edges.1
     }
 
     /// Centre and radius of a button.
     fn place(&self, key: Key) -> (Vec2, f32) {
-        let low = vec2(self.insets.0, self.size.y);
-        let high = vec2(self.size.x - self.insets.1, self.size.y);
-        let top = vec2(high.x, 0.0);
+        let low = vec2(self.insets.0, self.floor());
+        let high = vec2(self.size.x - self.insets.1, self.floor());
+        let top = vec2(high.x, self.edges.0);
         let (corner, x, y, radius) = match key {
             Key::Gun => (high, -320.0, -190.0, 104.0),
             Key::Missile => (high, -550.0, -150.0, 88.0),
@@ -218,12 +229,12 @@ impl Pads {
     }
 
     fn stick_home(&self) -> Vec2 {
-        vec2(self.insets.0 + 280.0, self.size.y - 270.0)
+        vec2(self.insets.0 + 280.0, self.floor() - 270.0)
     }
 
     /// Lower end of the throttle lever.
     fn lever(&self) -> Vec2 {
-        vec2(self.size.x - self.insets.1 - 95.0, self.size.y - 85.0)
+        vec2(self.size.x - self.insets.1 - 95.0, self.floor() - 85.0)
     }
 
     fn push(&mut self, at: Vec2) {
@@ -239,7 +250,12 @@ impl Pads {
         let at = pixel / self.unit;
         let index = self.fingers.iter().position(|(finger, _)| *finger == id);
         match (phase, index) {
-            (Phase::Down, None) => {
+            (Phase::Down, existing) => {
+                if let Some(index) = existing {
+                    if let (_, Hold::Stick(_)) = self.fingers.remove(index) {
+                        self.stick = Vec2::ZERO;
+                    }
+                }
                 let hold = self.grasp(at);
                 self.fingers.push((id, hold));
                 match hold {
@@ -299,7 +315,7 @@ impl Pads {
         if !stick_taken && at.x < self.size.x * 0.4 && at.y > self.size.y * 0.42 {
             // The stick starts where the thumb lands, except at the very edge.
             let least = vec2(self.insets.0, 0.0) + STICK_REACH * 0.6;
-            let most = vec2(self.size.x, self.size.y - STICK_REACH * 0.6);
+            let most = vec2(self.size.x, self.floor() - STICK_REACH * 0.6);
             return Hold::Stick(at.clamp(least, most));
         }
         Hold::Look(at)
@@ -409,6 +425,16 @@ impl Pads {
                 Key::Left | Key::Right | Key::Pause => 36.0,
                 _ => 21.0,
             } * s;
+            let label = if key == Key::Missile
+                && session
+                    .challenge
+                    .as_ref()
+                    .is_some_and(|c| c.mode == crate::mission::Mode::Bomber)
+            {
+                "بمب"
+            } else {
+                label
+            };
             let color = if active { GREEN } else { WHITE };
             let rows = label.lines().count() as f32;
             for (row, line) in label.lines().enumerate() {
@@ -475,6 +501,8 @@ pub(crate) struct Flow {
     size: Vec2,
     missions: u32,
     seed: u32,
+    /// Safe area at the top and bottom, in pixels.
+    edges: (f32, f32),
 }
 
 impl Flow {
@@ -494,6 +522,7 @@ impl Flow {
             size: vec2(size.0 as f32, size.1 as f32),
             missions: 0,
             seed,
+            edges: (0.0, 0.0),
         };
         flow.lobby.set_touch(flow.pads.margins());
         flow.open(Page::Main);
@@ -513,6 +542,26 @@ impl Flow {
         self.menu = Some(Screen::new(page).with_touch(self.pads.margins()));
     }
 
+    /// Copies the safe area into the pads and every screen that lays out with it.
+    fn spread_margins(&mut self) {
+        let unit = (self.size.y / 1_080.0)
+            .min(self.size.x / 1_760.0)
+            .max(0.001);
+        self.pads.edges = (self.edges.0 / unit, self.edges.1 / unit);
+        let margins = self.pads.margins();
+        self.session.touch = Some(margins);
+        self.lobby.set_touch(margins);
+        if let Some(screen) = self.menu {
+            self.menu = Some(screen.with_touch(margins));
+        }
+    }
+
+    /// Room kept clear at the top and above the home indicator, in pixels.
+    pub(crate) fn set_edges(&mut self, top: f32, bottom: f32) {
+        self.edges = (top.max(0.0), bottom.max(0.0));
+        self.spread_margins();
+    }
+
     /// Changes the screen size and the room beside the notch.
     fn resize(&mut self, size: (u32, u32), insets: (f32, f32)) {
         let throttle = self.pads.throttle;
@@ -520,11 +569,7 @@ impl Flow {
         self.pads.throttle = throttle;
         self.pads.seat = Seat::of(&self.session);
         self.size = vec2(size.0 as f32, size.1 as f32);
-        self.session.touch = Some(self.pads.margins());
-        self.lobby.set_touch(self.pads.margins());
-        if let Some(screen) = self.menu {
-            self.menu = Some(screen.with_touch(self.pads.margins()));
-        }
+        self.spread_margins();
     }
 
     /// Replaces the running mission.
@@ -763,6 +808,11 @@ impl TouchGame {
         self.flow.resize(size, insets);
     }
 
+    /// Room kept clear at the top and above the home indicator, in pixels.
+    pub fn set_edges(&mut self, top: f32, bottom: f32) {
+        self.flow.set_edges(top, bottom);
+    }
+
     /// Reports a finger; positions are in pixels from the top left.
     pub fn touch(&mut self, id: u64, phase: Phase, x: f32, y: f32) {
         self.flow.touch(id, phase, vec2(x, y));
@@ -878,7 +928,10 @@ impl TouchGame {
         let mut frame = self.flow.frame(size);
         if self.flow.menu.is_some() {
             let s = size.1 as f32 / 1_080.0;
-            let at = vec2(size.0 as f32 * 0.5, size.1 as f32 - 40.0 * s);
+            let at = vec2(
+                size.0 as f32 * 0.5,
+                size.1 as f32 - 40.0 * s - self.flow.edges.1,
+            );
             let text = format!(
                 "نسخهٔ آزمایشی {} • {:.0} فریم در ثانیه",
                 env!("CARGO_PKG_VERSION"),
@@ -1019,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn a_thumb_finds_light_speed_and_no_car_button() {
+    fn light_speed_button_is_removed_and_no_car_button() {
         let mut flow = Flow::new(PHONE, (177.0, 177.0), 7);
         let mut synth = Synth::new(48_000.0);
         flow.settings.mission.mode = Mode::Open;
@@ -1028,7 +1081,7 @@ mod tests {
             flow.update(1.0 / 60.0, &mut synth);
         }
         assert!(!flow.pads.seat.shows(Key::Enter));
-        assert!(flow.pads.seat.shows(Key::Warp));
+        assert!(!flow.pads.seat.shows(Key::Warp));
         assert!(flow.session.world.cars().is_empty());
         let at = flow.pads.place(Key::Warp).0 * flow.pads.unit;
         flow.pads.touch(5, Phase::Down, at);
@@ -1037,8 +1090,8 @@ mod tests {
         for _ in 0..240 {
             flow.update(1.0 / 60.0, &mut synth);
         }
-        assert!(flow.session.world.warp_on());
-        assert!(flow.session.world.player().on_ground() || flow.session.world.warp() > 0.5);
+        assert!(!flow.session.world.warp_on());
+        assert_eq!(flow.session.world.warp(), 0.0);
         assert_ne!(flow.pads.seat, Seat::Car);
     }
 
@@ -1060,5 +1113,37 @@ mod tests {
         let time = flow.session.time();
         flow.update(0.016, &mut synth);
         assert_eq!(flow.session.time(), time);
+    }
+
+    #[test]
+    fn reused_touch_id_replaces_stale_finger_and_short_frame_missile_tap_is_not_dropped() {
+        let mut pads = pads();
+        let home = pads.stick_home();
+        pads.touch(7, Phase::Down, home * pads.unit);
+        pads.touch(7, Phase::Moved, (home + vec2(0.0, 200.0)) * pads.unit);
+        assert!(pads.stick.y > 0.5);
+        // Missed Phase::Up followed by a new Phase::Down with the same UITouch id.
+        let warp = pads.place(Key::Missile).0 * pads.unit;
+        pads.touch(7, Phase::Down, warp);
+        assert_eq!(pads.stick, Vec2::ZERO);
+        let c = pads.controls(0.016);
+        assert!(c.missile);
+
+        // Short frame (dt < FIXED_TIMESTEP) must latch the missile tap until the next sim step.
+        let mut flow = Flow::new(PHONE, (177.0, 177.0), 7);
+        let mut synth = Synth::new(48_000.0);
+        flow.settings.mission.mode = Mode::Race;
+        flow.start();
+        assert!(!flow.session.gear_down && !flow.session.flaps_down);
+        assert!(flow.pads.throttle > 0.5);
+        let at = flow.pads.place(Key::Missile).0 * flow.pads.unit;
+        flow.touch(9, Phase::Down, at);
+        flow.update(0.002, &mut synth);
+        flow.touch(9, Phase::Up, at);
+        flow.update(0.002, &mut synth);
+        assert!(
+            flow.session.pending.missile,
+            "short-frame tap must be latched"
+        );
     }
 }

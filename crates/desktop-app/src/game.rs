@@ -1,7 +1,7 @@
 //! One mission: simulation clock, cameras, effects and sound cues.
 
 use aircraft_systems::{Plume, Powerplant};
-use audio::{Shot, Synth, SynthInput};
+use audio::{EngineTimbre, Shot, Synth, SynthInput};
 use combat::LockState;
 use flight_model::{ControlInputs, EntityId, FIXED_TIMESTEP, STANDARD_GRAVITY, condensation};
 use glam::{DVec3, EulerRot, Quat, Vec3, dvec3, vec3};
@@ -132,10 +132,10 @@ const SU57: Look = Look {
     tip: vec3(7.0, 0.0, 2.6),
     nozzle: (vec3(1.35, -0.25, -1.5), 0.58),
     pylons: &[
-        vec3(3.6, -0.36, -12.0),
-        vec3(4.7, -0.32, -12.6),
-        vec3(3.6, -0.36, -11.0),
-        vec3(4.7, -0.32, -11.6),
+        vec3(3.6, -0.36, -7.6),
+        vec3(4.7, -0.32, -7.6),
+        vec3(3.6, -0.33, -6.4),
+        vec3(4.7, -0.30, -6.4),
     ],
     ..FIGHTER
 };
@@ -163,13 +163,360 @@ const X99: Look = Look {
     chase: (4.4, 22.0),
     orbit: 23.0,
     tip: vec3(7.6, -0.05, 3.2),
-    nozzle: (vec3(1.05, -0.55, -1.0), 0.6),
+    nozzle: (vec3(1.05, -0.55, -1.02), 0.6),
     pylons: &[],
     ..FIGHTER
 };
 
-/// Dedicated model of a hangar aircraft; the others fly the current fighter
-/// and are marked as queued in the hangar.
+const F15_EAGLE: Look = Look {
+    model: ModelId::F15Eagle,
+    chase: (4.3, 20.8),
+    orbit: 21.8,
+    tip: vec3(6.64, 0.0, -1.93),
+    nozzle: (vec3(0.92, -0.02, -0.50), 0.58),
+    pylons: &[
+        vec3(4.30, -0.31, -7.20),
+        vec3(2.90, -0.34, -8.20),
+        vec3(4.30, -0.31, -7.20),
+        vec3(2.90, -0.34, -8.20),
+    ],
+    ..FIGHTER
+};
+const F16_FALCON: Look = Look {
+    model: ModelId::F16Falcon,
+    chase: (3.4, 16.6),
+    orbit: 17.3,
+    tip: vec3(4.91, 0.0, -1.51),
+    nozzle: (vec3(0.00, 0.00, -2.55), 0.56),
+    pylons: &[
+        vec3(5.09, -0.14, -6.35),
+        vec3(5.09, -0.14, -6.35),
+        vec3(3.50, -0.52, -7.30),
+        vec3(2.30, -0.52, -7.90),
+    ],
+    ..FIGHTER
+};
+const FA18_HORNET: Look = Look {
+    model: ModelId::Fa18Hornet,
+    chase: (3.8, 18.7),
+    orbit: 19.6,
+    tip: vec3(5.85, 0.0, -1.72),
+    nozzle: (vec3(0.62, -0.02, -1.30), 0.46),
+    pylons: &[
+        vec3(6.03, -0.12, -6.30),
+        vec3(6.03, -0.12, -6.30),
+        vec3(4.20, -0.52, -7.20),
+        vec3(3.00, -0.52, -7.80),
+    ],
+    ..FIGHTER
+};
+const F35_LIGHTNING: Look = Look {
+    model: ModelId::F35Lightning,
+    chase: (3.6, 17.4),
+    orbit: 18.2,
+    tip: vec3(5.44, 0.0, -1.59),
+    nozzle: (vec3(0.00, -0.02, -1.90), 0.56),
+    pylons: &[],
+    ..FIGHTER
+};
+const F5_TIGER: Look = Look {
+    model: ModelId::F5Tiger,
+    chase: (3.3, 16.1),
+    orbit: 16.9,
+    tip: vec3(4.17, 0.0, -1.46),
+    nozzle: (vec3(0.31, -0.02, -2.80), 0.29),
+    pylons: &[
+        vec3(4.30, -0.21, -8.20),
+        vec3(4.30, -0.21, -8.20),
+        vec3(2.80, -0.58, -8.30),
+        vec3(1.70, -0.58, -8.60),
+    ],
+    ..FIGHTER
+};
+const F4_PHANTOM: Look = Look {
+    model: ModelId::F4Phantom,
+    chase: (4.2, 20.7),
+    orbit: 21.7,
+    tip: vec3(5.94, 0.0, -1.92),
+    nozzle: (vec3(0.52, -0.30, -0.60), 0.50),
+    pylons: &[
+        vec3(2.20, -0.62, -8.00),
+        vec3(3.60, -0.62, -7.40),
+        vec3(2.20, -0.62, -8.00),
+        vec3(3.60, -0.62, -7.40),
+    ],
+    ..FIGHTER
+};
+const A10_WARTHOG: Look = Look {
+    model: ModelId::A10Warthog,
+    chase: (3.8, 18.6),
+    orbit: 19.5,
+    tip: vec3(8.84, 0.0, -1.71),
+    nozzle: (vec3(1.55, 0.95, -2.50), 0.56),
+    pylons: &[
+        vec3(5.20, -1.14, -9.40),
+        vec3(3.80, -1.14, -9.40),
+        vec3(5.20, -1.14, -9.40),
+        vec3(2.40, -1.14, -9.40),
+    ],
+    ..FIGHTER
+};
+const B1B_LANCER: Look = Look {
+    model: ModelId::B1bLancer,
+    chase: (9.0, 44.7),
+    orbit: 46.9,
+    tip: vec3(12.09, 0.0, -4.32),
+    nozzle: (vec3(3.60, -1.55, 0.60), 0.62),
+    pylons: &[],
+    ..FIGHTER
+};
+const B52_STRATOFORTRESS: Look = Look {
+    model: ModelId::B52Stratofortress,
+    chase: (9.9, 49.0),
+    orbit: 51.4,
+    tip: vec3(28.29, 0.0, -4.75),
+    nozzle: (vec3(13.22, -0.80, -3.00), 0.55),
+    pylons: &[],
+    ..FIGHTER
+};
+const B21_RAIDER: Look = Look {
+    model: ModelId::B21Raider,
+    chase: (3.8, 18.7),
+    orbit: 19.6,
+    tip: vec3(22.59, 0.0, -1.72),
+    nozzle: (vec3(2.60, 0.62, -6.20), 0.50),
+    pylons: &[],
+    ..FIGHTER
+};
+const MIG29_FULCRUM: Look = Look {
+    model: ModelId::Mig29Fulcrum,
+    chase: (3.9, 18.8),
+    orbit: 19.7,
+    tip: vec3(5.74, 0.0, -1.73),
+    nozzle: (vec3(1.15, -0.30, -1.60), 0.54),
+    pylons: &[
+        vec3(4.30, -0.54, -6.60),
+        vec3(3.10, -0.54, -7.40),
+        vec3(4.30, -0.54, -6.60),
+        vec3(3.10, -0.54, -7.40),
+    ],
+    ..FIGHTER
+};
+const MIG31_FOXHOUND: Look = Look {
+    model: ModelId::Mig31Foxhound,
+    chase: (5.0, 24.3),
+    orbit: 25.5,
+    tip: vec3(6.84, 0.0, -2.28),
+    nozzle: (vec3(1.05, -0.05, 0.60), 0.70),
+    pylons: &[
+        vec3(3.20, -0.28, -7.20),
+        vec3(4.80, -0.28, -6.40),
+        vec3(3.20, -0.28, -7.20),
+        vec3(4.80, -0.28, -6.40),
+    ],
+    ..FIGHTER
+};
+const SU27_FLANKER: Look = Look {
+    model: ModelId::Su27Flanker,
+    chase: (4.8, 23.5),
+    orbit: 24.6,
+    tip: vec3(7.50, 0.0, -2.20),
+    nozzle: (vec3(1.25, -0.32, -0.10), 0.62),
+    pylons: &[
+        vec3(7.68, -0.16, -4.60),
+        vec3(7.68, -0.16, -4.60),
+        vec3(5.30, -0.56, -6.00),
+        vec3(3.80, -0.56, -7.00),
+    ],
+    ..FIGHTER
+};
+const SU30_FLANKER: Look = Look {
+    model: ModelId::Su30Flanker,
+    chase: (4.8, 23.5),
+    orbit: 24.6,
+    tip: vec3(7.50, 0.0, -2.20),
+    nozzle: (vec3(1.25, -0.32, -0.10), 0.62),
+    pylons: &[
+        vec3(7.68, -0.16, -4.60),
+        vec3(7.68, -0.16, -4.60),
+        vec3(5.30, -0.56, -6.00),
+        vec3(3.80, -0.56, -7.00),
+    ],
+    ..FIGHTER
+};
+const SU33_FLANKER: Look = Look {
+    model: ModelId::Su33Flanker,
+    chase: (4.6, 22.6),
+    orbit: 23.7,
+    tip: vec3(7.50, 0.0, -2.11),
+    nozzle: (vec3(1.25, -0.32, -0.10), 0.62),
+    pylons: &[
+        vec3(7.68, -0.16, -4.60),
+        vec3(7.68, -0.16, -4.60),
+        vec3(5.30, -0.56, -6.00),
+        vec3(3.80, -0.56, -7.00),
+    ],
+    ..FIGHTER
+};
+const SU35_FLANKER: Look = Look {
+    model: ModelId::Su35Flanker,
+    chase: (4.8, 23.5),
+    orbit: 24.6,
+    tip: vec3(7.25, 0.0, -2.20),
+    nozzle: (vec3(1.35, -0.32, -0.00), 0.62),
+    pylons: &[
+        vec3(7.43, -0.16, -4.70),
+        vec3(7.43, -0.16, -4.70),
+        vec3(5.30, -0.56, -6.00),
+        vec3(3.80, -0.56, -7.00),
+    ],
+    ..FIGHTER
+};
+const RAFALE: Look = Look {
+    model: ModelId::Rafale,
+    chase: (3.5, 16.8),
+    orbit: 17.6,
+    tip: vec3(5.55, 0.0, -1.53),
+    nozzle: (vec3(0.55, -0.02, -2.40), 0.44),
+    pylons: &[
+        vec3(5.73, -0.16, -5.30),
+        vec3(5.73, -0.16, -5.30),
+        vec3(3.60, -0.54, -6.60),
+        vec3(2.40, -0.54, -7.40),
+    ],
+    ..FIGHTER
+};
+const TYPHOON: Look = Look {
+    model: ModelId::Typhoon,
+    chase: (3.6, 17.3),
+    orbit: 18.1,
+    tip: vec3(5.60, 0.0, -1.58),
+    nozzle: (vec3(0.52, -0.02, -2.20), 0.44),
+    pylons: &[
+        vec3(5.78, -0.16, -4.70),
+        vec3(5.78, -0.16, -4.70),
+        vec3(3.70, -0.54, -6.40),
+        vec3(2.50, -0.54, -7.20),
+    ],
+    ..FIGHTER
+};
+const GRIPEN: Look = Look {
+    model: ModelId::Gripen,
+    chase: (3.3, 15.8),
+    orbit: 16.5,
+    tip: vec3(4.33, 0.0, -1.43),
+    nozzle: (vec3(0.00, 0.00, -2.90), 0.48),
+    pylons: &[
+        vec3(4.46, -0.16, -5.40),
+        vec3(4.46, -0.16, -5.40),
+        vec3(3.00, -0.54, -6.20),
+        vec3(1.80, -0.54, -7.20),
+    ],
+    ..FIGHTER
+};
+const MIRAGE_2000: Look = Look {
+    model: ModelId::Mirage2000,
+    chase: (3.3, 16.2),
+    orbit: 17.0,
+    tip: vec3(4.64, 0.0, -1.47),
+    nozzle: (vec3(0.00, 0.00, -2.90), 0.55),
+    pylons: &[
+        vec3(1.90, -0.58, -7.20),
+        vec3(3.20, -0.58, -5.80),
+        vec3(1.90, -0.58, -7.20),
+        vec3(3.20, -0.58, -5.80),
+    ],
+    ..FIGHTER
+};
+const TORNADO: Look = Look {
+    model: ModelId::Tornado,
+    chase: (3.8, 18.5),
+    orbit: 19.4,
+    tip: vec3(4.44, 0.0, -1.70),
+    nozzle: (vec3(0.55, -0.04, -1.90), 0.48),
+    pylons: &[
+        vec3(2.40, -0.42, -6.60),
+        vec3(3.30, -0.42, -5.40),
+        vec3(2.40, -0.42, -6.60),
+        vec3(3.30, -0.42, -5.40),
+    ],
+    ..FIGHTER
+};
+const J10C: Look = Look {
+    model: ModelId::J10c,
+    chase: (3.7, 17.9),
+    orbit: 18.7,
+    tip: vec3(5.03, 0.0, -1.64),
+    nozzle: (vec3(0.00, 0.00, -2.20), 0.55),
+    pylons: &[
+        vec3(5.16, -0.16, -4.30),
+        vec3(5.16, -0.16, -4.30),
+        vec3(3.40, -0.56, -5.60),
+        vec3(2.00, -0.56, -6.80),
+    ],
+    ..FIGHTER
+};
+const J20_MIGHTY_DRAGON: Look = Look {
+    model: ModelId::J20MightyDragon,
+    chase: (4.5, 21.9),
+    orbit: 22.9,
+    tip: vec3(6.49, 0.0, -2.04),
+    nozzle: (vec3(0.72, -0.04, -0.20), 0.52),
+    pylons: &[],
+    ..FIGHTER
+};
+const J35: Look = Look {
+    model: ModelId::J35,
+    chase: (3.9, 18.8),
+    orbit: 19.7,
+    tip: vec3(5.84, 0.0, -1.73),
+    nozzle: (vec3(0.62, -0.02, -1.60), 0.50),
+    pylons: &[],
+    ..FIGHTER
+};
+const F2: Look = Look {
+    model: ModelId::F2,
+    chase: (3.5, 17.2),
+    orbit: 18.0,
+    tip: vec3(5.68, 0.0, -1.57),
+    nozzle: (vec3(0.00, 0.00, -2.20), 0.55),
+    pylons: &[
+        vec3(5.81, -0.16, -5.70),
+        vec3(5.81, -0.16, -5.70),
+        vec3(3.60, -0.54, -6.80),
+        vec3(2.20, -0.54, -7.60),
+    ],
+    ..FIGHTER
+};
+const X15: Look = Look {
+    model: ModelId::X15,
+    chase: (3.5, 17.2),
+    orbit: 18.0,
+    tip: vec3(3.40, 0.0, -1.57),
+    nozzle: (vec3(0.00, 0.00, -2.30), 0.50),
+    pylons: &[],
+    ..FIGHTER
+};
+const X43A: Look = Look {
+    model: ModelId::X43a,
+    chase: (3.0, 12.0),
+    orbit: 12.0,
+    tip: vec3(0.78, 0.0, -0.37),
+    nozzle: (vec3(0.00, -0.22, -7.95), 0.17),
+    pylons: &[],
+    ..FIGHTER
+};
+const X51A_WAVERIDER: Look = Look {
+    model: ModelId::X51aWaverider,
+    chase: (3.0, 12.0),
+    orbit: 12.0,
+    tip: vec3(1.00, 0.0, -0.76),
+    nozzle: (vec3(0.00, -0.40, -6.20), 0.15),
+    pylons: &[],
+    ..FIGHTER
+};
+
+/// Dedicated model of a hangar aircraft.
 fn fleet_look(index: usize) -> Option<&'static Look> {
     match simulation::fleet::aircraft(index).model? {
         "f14_tomcat" => Some(&F14),
@@ -178,6 +525,34 @@ fn fleet_look(index: usize) -> Option<&'static Look> {
         "b2_spirit" => Some(&B2),
         "sr71_blackbird" => Some(&SR71),
         "x99_phantom" => Some(&X99),
+        "f15_eagle" => Some(&F15_EAGLE),
+        "f16_falcon" => Some(&F16_FALCON),
+        "fa18_hornet" => Some(&FA18_HORNET),
+        "f35_lightning" => Some(&F35_LIGHTNING),
+        "f5_tiger" => Some(&F5_TIGER),
+        "f4_phantom" => Some(&F4_PHANTOM),
+        "a10_warthog" => Some(&A10_WARTHOG),
+        "b1b_lancer" => Some(&B1B_LANCER),
+        "b52_stratofortress" => Some(&B52_STRATOFORTRESS),
+        "b21_raider" => Some(&B21_RAIDER),
+        "mig29_fulcrum" => Some(&MIG29_FULCRUM),
+        "mig31_foxhound" => Some(&MIG31_FOXHOUND),
+        "su27_flanker" => Some(&SU27_FLANKER),
+        "su30_flanker" => Some(&SU30_FLANKER),
+        "su33_flanker" => Some(&SU33_FLANKER),
+        "su35_flanker" => Some(&SU35_FLANKER),
+        "rafale" => Some(&RAFALE),
+        "typhoon" => Some(&TYPHOON),
+        "gripen" => Some(&GRIPEN),
+        "mirage_2000" => Some(&MIRAGE_2000),
+        "tornado" => Some(&TORNADO),
+        "j10c" => Some(&J10C),
+        "j20_mighty_dragon" => Some(&J20_MIGHTY_DRAGON),
+        "j35" => Some(&J35),
+        "f2" => Some(&F2),
+        "x15" => Some(&X15),
+        "x43a" => Some(&X43A),
+        "x51a_waverider" => Some(&X51A_WAVERIDER),
         _ => None,
     }
 }
@@ -237,8 +612,55 @@ pub(crate) struct Session {
     pub(crate) challenge: Option<crate::challenge::Challenge>,
     /// Airport of the flight, for challenges.
     airport: &'static simulation::iran::Airport,
-    /// Best race time so far, kept between flights.
-    best_race: Option<f64>,
+    /// One-shot button presses latched until the next fixed simulation step.
+    pub(crate) pending: Pending,
+    /// Whether the sonic boom is armed; it rearms below Mach 0.95.
+    boom_armed: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Pending {
+    pub(crate) missile: bool,
+    target: bool,
+    weapon: bool,
+    enter: bool,
+    warp: bool,
+    drive_lights: bool,
+    drive_next: bool,
+}
+
+/// Sea-level density of the standard atmosphere, in kg/m³.
+const SEA_LEVEL_DENSITY: f64 = 1.225;
+
+/// Engine character of the aircraft the player flies.
+fn engine_timbre(jet: &Jet) -> EngineTimbre {
+    use simulation::fleet::Role;
+    if let Some(index) = jet.fleet {
+        let plane = simulation::fleet::aircraft(index);
+        return match plane.role {
+            Role::Bomber => EngineTimbre::Bomber,
+            Role::Recon => EngineTimbre::Hypersonic,
+            Role::Experimental => {
+                if plane.name.contains("X-15") {
+                    EngineTimbre::Rocket
+                } else {
+                    EngineTimbre::Hypersonic
+                }
+            }
+            Role::Fighter => {
+                if plane.mass < 11_000.0 {
+                    EngineTimbre::LightFighter
+                } else {
+                    EngineTimbre::HeavyFighter
+                }
+            }
+        };
+    }
+    match jet.craft {
+        Craft::Spacecraft => EngineTimbre::Rocket,
+        Craft::Airliner => EngineTimbre::Bomber,
+        Craft::Fighter => EngineTimbre::HeavyFighter,
+    }
 }
 
 /// Rotation of a camera that looks along a direction.
@@ -272,7 +694,7 @@ impl Session {
     /// Like [`Self::launch`], some places away from the first player.
     pub(crate) fn launch_beside(mission: &Mission, seed: u32, difficulty: f64, slot: f64) -> Self {
         let mut world = mission.world(seed, difficulty);
-        let start = if mission.airborne {
+        let start = if mission.starts_airborne() {
             world.shift_start(0.0, 60.0 * slot);
             Start::Air
         } else {
@@ -347,7 +769,8 @@ impl Session {
             time: 0.0,
             challenge: None,
             airport: &simulation::iran::AIRPORTS[0],
-            best_race: None,
+            pending: Pending::default(),
+            boom_armed: state.air_data(glam::DVec3::ZERO).mach < 0.95,
         };
         if start == Start::Runway {
             let airport = iran::nearest_airport(state.position.x, state.position.y);
@@ -358,33 +781,38 @@ impl Session {
     }
 
     /// Advances the challenge of the mode.
-    fn advance_challenge(&mut self, drop: bool, dt: f64) {
-        let airport = self.airport;
+    fn advance_challenge(&mut self, drop: bool, dt: f64, synth: &mut Synth) {
         let player = self.world.player();
+        let alive = player.is_alive();
         let state = *player.state();
         let (on_ground, height) = (player.on_ground(), player.height());
         let (mach, altitude) = (player.air.mach, state.altitude());
-        let Some(challenge) = &mut self.challenge else {
-            return;
-        };
-        challenge.fly(state.position, dt);
-        if drop {
-            challenge.drop_bomb(state.position, state.velocity);
-        }
-        challenge.bombs_step(dt);
-        challenge.airborne(on_ground, height);
-        challenge.record(mach, altitude);
-        if challenge.mode == crate::mission::Mode::Race && challenge.done {
-            let best = challenge.best;
-            self.best_race = match (self.best_race, best) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (a, b) => a.or(b),
+        let (impacts, note) = {
+            let Some(challenge) = &mut self.challenge else {
+                return;
             };
-            if let Some(challenge) = &mut self.challenge {
-                challenge.best = self.best_race;
+            if alive {
+                challenge.fly(state.position, dt);
+                if drop && !on_ground {
+                    challenge.drop_bomb(state.position, state.velocity);
+                }
+                challenge.airborne(on_ground, height);
+                challenge.record(mach, altitude);
             }
+            let impacts = challenge.bombs_step(dt);
+            (impacts, challenge.take_note())
+        };
+        for position in impacts {
+            let event = Event::Explosion {
+                position,
+                velocity: DVec3::ZERO,
+                size: 1.8,
+            };
+            self.react(&event, synth);
         }
-        let _ = airport;
+        if let Some(note) = note {
+            self.say(&note, GREEN);
+        }
     }
 
     /// Airport of the flight.
@@ -438,6 +866,18 @@ impl Session {
         if self.world.player().on_ground() {
             self.gear_down = true;
         }
+        let bomber = self
+            .challenge
+            .as_ref()
+            .is_some_and(|c| c.mode == crate::mission::Mode::Bomber);
+        // Latch one-shot presses so short frames (dt < FIXED_TIMESTEP) never drop a tap.
+        self.pending.missile |= controls.missile && !bomber;
+        self.pending.target |= controls.target;
+        self.pending.weapon |= controls.weapon;
+        self.pending.enter |= enter;
+        self.pending.warp |= controls.warp;
+        self.pending.drive_lights |= controls.drive.lights;
+        self.pending.drive_next |= controls.drive.next;
         let on = |value: bool| f64::from(u8::from(value));
         let mut input = PlayerInput {
             controls: ControlInputs {
@@ -452,18 +892,28 @@ impl Session {
             }
             .sanitized(),
             fire_gun: controls.gun,
-            fire_missile: controls.missile,
+            // In the bomber mission the missile button releases a bomb only.
+            fire_missile: self.pending.missile
+                && !self
+                    .challenge
+                    .as_ref()
+                    .is_some_and(|challenge| challenge.mode == crate::mission::Mode::Bomber),
             flares: controls.flares,
-            next_target: controls.target,
-            switch_weapon: controls.weapon,
-            enter,
-            drive: controls.drive,
-            warp: controls.warp,
+            next_target: self.pending.target,
+            switch_weapon: self.pending.weapon,
+            enter: self.pending.enter,
+            drive: simulation::DriveInput {
+                lights: self.pending.drive_lights,
+                next: self.pending.drive_next,
+                ..controls.drive
+            },
+            warp: self.pending.warp,
         };
         while self.accumulator >= FIXED_TIMESTEP {
             self.accumulator -= FIXED_TIMESTEP;
             self.world.step(&input, FIXED_TIMESTEP);
             // A press acts once, however many steps the frame needs.
+            self.pending = Pending::default();
             input.fire_missile = false;
             input.next_target = false;
             input.switch_weapon = false;
@@ -472,7 +922,7 @@ impl Session {
             input.drive.lights = false;
             input.drive.next = false;
         }
-        self.advance_challenge(controls.missile, dt);
+        self.advance_challenge(controls.missile, dt, synth);
         let step = dt as f32;
         self.effects.step(step);
         let mut events = self.world.drain_events();
@@ -508,7 +958,25 @@ impl Session {
             message.left -= step;
         }
         self.messages.retain(|message| message.left > 0.0);
+        self.sonic_boom(synth);
         synth.set(self.car_sound(self.sound()));
+    }
+
+    /// Plays the sonic boom once each time the player accelerates through Mach 1.
+    ///
+    /// The boom rearms only below Mach 0.95, so hovering near the speed of
+    /// sound does not repeat it.
+    fn sonic_boom(&mut self, synth: &mut Synth) {
+        let player = self.world.player();
+        let mach = player.air.mach;
+        if mach < 0.95 {
+            self.boom_armed = true;
+        } else if self.boom_armed && mach >= 1.0 {
+            self.boom_armed = false;
+            if player.status != JetStatus::Destroyed && self.world.driving().is_none() {
+                synth.play(Shot::SonicBoom, 0.9, 0.0, 0.0);
+            }
+        }
     }
 
     fn react(&mut self, event: &Event, synth: &mut Synth) {
@@ -601,10 +1069,33 @@ impl Session {
                 sink_rate,
             } => {
                 let airport = self.airport;
-                if let Some(challenge) = &mut self.challenge {
-                    challenge.touchdown(sink_rate, position, airport);
+                let alive = self.world.player().is_alive();
+                let note = if alive {
+                    self.challenge.as_mut().and_then(|challenge| {
+                        let (heading, _, roll) = flight_model::attitude::to_heading_pitch_roll(
+                            self.world.player().state().attitude,
+                        );
+                        challenge.touchdown(
+                            crate::challenge::Touchdown {
+                                sink_rate,
+                                heading,
+                                roll,
+                                gear_down: self.gear_down,
+                            },
+                            position,
+                            airport,
+                        );
+                        challenge.take_note()
+                    })
+                } else {
+                    None
+                };
+                if let Some(note) = note {
+                    self.say(&note, GREEN);
                 }
-                play(Shot::Screech, position, 0.8);
+                // Hard arrivals thump harder; the gain stays within 0.55..=1.0.
+                let intensity = 0.55 + 0.45 * (sink_rate.abs() / 4.0).min(1.0);
+                play(Shot::Screech, position, intensity);
                 self.shake = (self.shake + 0.12 * sink_rate as f32).min(1.0);
                 let (at, rotation) = self.pose(self.world.player());
                 let drift = self.velocity_of(me);
@@ -711,10 +1202,8 @@ impl Session {
                             velocity,
                             reheat,
                         ));
-                        let nozzle = look(jet).nozzle.0;
-                        for side in [-1.0, 1.0] {
-                            embers
-                                .push((spot(side * nozzle.x, nozzle.y, nozzle.z + 0.15), velocity));
+                        for exit in nozzle_exits(jet, look(jet)).iter() {
+                            embers.push((spot(exit.x, exit.y, exit.z + 0.15), velocity));
                         }
                     }
                     let hurt = 1.0 - (jet.structure / 55.0) as f32;
@@ -937,6 +1426,10 @@ impl Session {
             },
             motor: 0.0,
             volume: if demo { 0.35 } else { 0.8 },
+            mach: player.air.mach as f32,
+            air_density_ratio: (player.air.density / SEA_LEVEL_DENSITY).clamp(0.0, 1.0) as f32,
+            warp: self.world.warp() as f32,
+            timbre: engine_timbre(player),
         }
     }
 
@@ -1021,20 +1514,27 @@ impl Session {
                 let (nozzle, radius) = look.nozzle;
                 if position.distance(eye.position) < 6_000.0 {
                     let plume = Plume::new(f64::from(radius) * 2.0, jet.air.mach, reheat);
-                    for side in [-1.0, 1.0] {
+                    for (index, exit) in nozzle_exits(jet, look).iter().enumerate() {
+                        // Keeps the flicker phase of the old left (-1) and right (+1) flames.
+                        let side = if index % 2 == 0 { -1.0 } else { 1.0 };
                         streams.push(Jetstream {
-                            position: at(vec3(side * nozzle.x, nozzle.y, nozzle.z)),
+                            position: at(*exit),
                             rotation,
                             shape: [
                                 radius,
-                                plume.core_length() as f32 * 1.75,
+                                plume.core_length() as f32
+                                    * if flame_profile(jet, reheat) > 0.35 {
+                                        0.95
+                                    } else {
+                                        1.75
+                                    },
                                 plume.cell_length() as f32,
                                 plume.cells as f32,
                             ],
                             state: [
                                 plume_light(reheat as f32, rocket),
                                 0.37 + side * 0.21,
-                                0.0,
+                                flame_profile(jet, reheat),
                                 spool,
                             ],
                         });
@@ -1114,7 +1614,7 @@ impl Session {
     /// Adds the jets of the thrusters that turn a spacecraft.
     fn thrusters(&self, eye: &Eye, extra: &mut Vec<crate::render::Sprite>) {
         let player = self.world.player();
-        if !player.craft.has_thrusters() || !player.is_alive() {
+        if !player.has_thrusters() || !player.is_alive() {
             return;
         }
         let power = space::authority(&player.air) as f32;
@@ -1251,6 +1751,29 @@ impl Session {
     }
 }
 
+/// Flame profile of an aircraft, stored in the plume state (see `plume.wgsl`):
+/// 0 classic fighters, 0.25 fifth-generation and hypersonic, 0.4 bombers.
+fn flame_profile(jet: &Jet, reheat: f64) -> f32 {
+    if jet.craft == Craft::Spacecraft {
+        return 0.25;
+    }
+    let Some(index) = jet.fleet.filter(|_| jet.team == Team::Blue) else {
+        return 0.0;
+    };
+    match simulation::fleet::aircraft(index).model {
+        Some(
+            "f22_raptor" | "f35_lightning" | "su57_felon" | "j20_mighty_dragon" | "j35"
+            | "sr71_blackbird" | "x15" | "x43a" | "x51a_waverider" | "x99_phantom",
+        ) => 0.25,
+        // The B-1B lights its afterburners at high throttle.
+        Some("b1b_lancer") if reheat > 0.5 => 0.0,
+        Some("a10_warthog" | "b2_spirit" | "b21_raider" | "b52_stratofortress" | "b1b_lancer") => {
+            0.4
+        }
+        _ => 0.0,
+    }
+}
+
 /// Strength of a plume; a rocket burns whenever its engine runs.
 fn plume_light(reheat: f32, rocket: bool) -> f32 {
     if rocket { reheat * 1.35 } else { reheat }
@@ -1259,6 +1782,77 @@ fn plume_light(reheat: f32, rocket: bool) -> f32 {
 /// Missiles still on the rails, in the frame of the player model.
 fn nozzle_of(jet: &Jet) -> Vec3 {
     look(jet).nozzle.0
+}
+
+/// Where the afterburner flames of an aircraft leave it, in the model frame
+/// (x right, y up, z back). At most eight exits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct NozzleExits {
+    points: [Vec3; 8],
+    count: usize,
+}
+
+impl NozzleExits {
+    fn iter(&self) -> impl Iterator<Item = &Vec3> {
+        self.points[..self.count].iter()
+    }
+}
+
+fn exits(points: &[Vec3]) -> NozzleExits {
+    let mut out = NozzleExits {
+        points: [Vec3::ZERO; 8],
+        count: points.len(),
+    };
+    out.points[..points.len()].copy_from_slice(points);
+    out
+}
+
+/// One flame on the centre line, at the height and station of the nozzle.
+fn single(nozzle: Vec3) -> NozzleExits {
+    exits(&[vec3(0.0, nozzle.y, nozzle.z)])
+}
+
+/// Two flames at the left and right nozzle exits.
+fn twin(nozzle: Vec3) -> NozzleExits {
+    exits(&[
+        vec3(-nozzle.x, nozzle.y, nozzle.z),
+        vec3(nozzle.x, nozzle.y, nozzle.z),
+    ])
+}
+
+/// Nozzle layout of a hangar aircraft, from the measured exits of its own
+/// model: one centred flame for single-engine jets, four for the B-1B and
+/// eight for the B-52.
+fn fleet_exits(index: usize, look: &Look) -> NozzleExits {
+    let nozzle = look.nozzle.0;
+    match simulation::fleet::aircraft(index).model {
+        Some("b1b_lancer") => exits(&[
+            vec3(-3.60, -1.55, 0.60),
+            vec3(-2.20, -1.55, 0.60),
+            vec3(2.20, -1.55, 0.60),
+            vec3(3.60, -1.55, 0.60),
+        ]),
+        Some("b52_stratofortress") => exits(&[
+            vec3(-13.22, -0.80, -3.00),
+            vec3(-11.98, -0.80, -3.00),
+            vec3(-6.82, -0.55, -7.00),
+            vec3(-5.58, -0.55, -7.00),
+            vec3(5.58, -0.55, -7.00),
+            vec3(6.82, -0.55, -7.00),
+            vec3(11.98, -0.80, -3.00),
+            vec3(13.22, -0.80, -3.00),
+        ]),
+        _ if nozzle.x.abs() < 1e-3 => single(nozzle),
+        _ => twin(nozzle),
+    }
+}
+
+/// Exits of the flames of this aircraft.
+fn nozzle_exits(jet: &Jet, look: &Look) -> NozzleExits {
+    match jet.fleet {
+        Some(index) if jet.team == Team::Blue => fleet_exits(index, look),
+        _ => twin(look.nozzle.0),
+    }
 }
 
 /// Carried missiles on the underwing stations of this aircraft.
@@ -1364,6 +1958,76 @@ mod tests {
     }
 
     #[test]
+    fn every_hangar_aircraft_emits_from_its_nozzles() {
+        let single_engine = [2, 5, 22, 23, 25, 28, 29, 31, 32];
+        for index in 0..simulation::fleet::FLEET.len() {
+            let look = fleet_look(index).unwrap_or(&FIGHTER);
+            let points: Vec<Vec3> = fleet_exits(index, look).iter().copied().collect();
+            let nozzle = look.nozzle.0;
+            if single_engine.contains(&index) {
+                assert_eq!(
+                    points,
+                    vec![vec3(0.0, nozzle.y, nozzle.z)],
+                    "aircraft {index}"
+                );
+            } else if index == 10 {
+                assert_eq!(
+                    points,
+                    vec![
+                        vec3(-3.60, -1.55, 0.60),
+                        vec3(-2.20, -1.55, 0.60),
+                        vec3(2.20, -1.55, 0.60),
+                        vec3(3.60, -1.55, 0.60),
+                    ],
+                    "B-1B has four nozzles"
+                );
+            } else if index == 11 {
+                assert_eq!(points.len(), 8, "B-52 has eight nozzles");
+                assert_eq!(points[7], vec3(13.22, -0.80, -3.00));
+            } else {
+                assert_eq!(
+                    points,
+                    vec![
+                        vec3(-nozzle.x, nozzle.y, nozzle.z),
+                        vec3(nozzle.x, nozzle.y, nozzle.z)
+                    ],
+                    "aircraft {index}"
+                );
+                assert!(nozzle.x > 0.0, "aircraft {index}: twin nozzles are apart");
+            }
+        }
+    }
+
+    #[test]
+    fn wave_one_aircraft_keep_their_measured_nozzles() {
+        for (index, right) in [
+            (0, vec3(1.05, 0.0, -0.1)),
+            (4, vec3(0.85, 0.0, -1.5)),
+            (19, vec3(1.35, -0.25, -1.5)),
+            (9, vec3(3.4, 0.62, -2.6)),
+            (30, vec3(3.0, -0.1, 5.0)),
+            (33, vec3(1.05, -0.55, -1.02)),
+        ] {
+            let look = fleet_look(index).expect("dedicated model");
+            let points: Vec<Vec3> = fleet_exits(index, look).iter().copied().collect();
+            assert_eq!(
+                points,
+                vec![vec3(-right.x, right.y, right.z), right],
+                "aircraft {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn aircraft_outside_the_hangar_keep_two_flames() {
+        for look in [&FIGHTER, &BANDIT, &AIRLINER, &SPACECRAFT] {
+            let points: Vec<Vec3> = twin(look.nozzle.0).iter().copied().collect();
+            assert_eq!(points.len(), 2);
+            assert_eq!(points[1], look.nozzle.0);
+        }
+    }
+
+    #[test]
     fn a_camera_looks_where_it_is_told() {
         let direction = vec3(0.3, -0.2, 0.7).normalize();
         let rotation = look_along(direction, Vec3::Y);
@@ -1452,5 +2116,25 @@ mod tests {
         let mut demo = Session::new(1, 0.3, Start::Demo);
         demo.update(&next, 0.01, &mut silent());
         assert_eq!(demo.view, View::Orbit);
+    }
+
+    #[test]
+    fn releasing_a_bomb_does_not_launch_a_missile() {
+        let mission = Mission {
+            mode: crate::mission::Mode::Bomber,
+            airborne: true,
+            ..Mission::default()
+        };
+        let mut session = Session::launch(&mission, 3, 0.4);
+        let before = session.world.missiles().len();
+        let press = Controls {
+            missile: true,
+            ..Controls::default()
+        };
+        session.update(&press, 1.0 / 60.0, &mut silent());
+        assert_eq!(session.world.missiles().len(), before);
+        let challenge = session.challenge.as_ref().expect("bomber");
+        assert_eq!(challenge.bombs.len(), 1);
+        assert_eq!(challenge.bombs_left, crate::challenge::BOMB_LOAD - 1);
     }
 }

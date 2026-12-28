@@ -55,7 +55,7 @@ impl Mode {
             Self::Race => "عبور از حلقه‌های نورانی در مسیر دیدنی، با زمان‌سنج و بهترین زمان",
             Self::Landing => "برخاستن از باند، دور زدن و فرود دقیق با امتیاز سرعت عمودی",
             Self::Bomber => "پرواز بلند و رها کردن بمب روی هدف‌های زمینی با بمب‌افکن",
-            Self::Hypersonic => "پرواز هایپرسونیک، سرعت نور و خروج از جو تا مرز فضا",
+            Self::Hypersonic => "پرواز هایپرسونیک واقعی تا ماخ ۱۰ و خروج از جو تا مرز فضا",
         }
     }
 
@@ -88,7 +88,7 @@ pub(crate) fn aircraft_label(mission: &Mission) -> String {
         Mode::Airliner => craft_name(Craft::Airliner).to_owned(),
         Mode::Space => craft_name(Craft::Spacecraft).to_owned(),
         _ => match (mission.fleet(), mission.craft) {
-            (Some(index), _) => FLEET[index].persian.to_owned(),
+            (Some(index), _) => simulation::fleet::aircraft(index).persian.to_owned(),
             (None, Craft::Fighter) => "جنگنده (مدل فعلی)".to_owned(),
             (None, craft) => craft_name(craft).to_owned(),
         },
@@ -166,7 +166,11 @@ impl Mission {
             Mode::Airliner | Mode::Space => None,
             Mode::Bomber => Some(
                 self.fleet
-                    .filter(|i| FLEET[*i].role == simulation::Role::Bomber)
+                    .filter(|i| {
+                        FLEET
+                            .get(*i)
+                            .is_some_and(|a| a.role == simulation::Role::Bomber)
+                    })
                     .unwrap_or(9),
             ),
             Mode::Hypersonic => Some(self.fleet.unwrap_or(simulation::fleet::X99)),
@@ -192,9 +196,14 @@ impl Mission {
         AIRPORTS.get(self.airport).unwrap_or(&ISLAND)
     }
 
+    /// Whether this mission actually spawns in the air.
+    pub(crate) fn starts_airborne(&self) -> bool {
+        self.airborne || matches!(self.mode, Mode::Race | Mode::Hypersonic)
+    }
+
     /// Where the flight begins, in words.
     pub(crate) fn origin(&self) -> &'static str {
-        match (self.airborne, self.mode) {
+        match (self.starts_airborne(), self.mode) {
             (false, _) => "باند فرودگاه",
             (true, Mode::Space) => "مدار زمین",
             (true, _) => "در آسمان",
@@ -204,11 +213,11 @@ impl Mission {
     /// The choices for a packet of a network game.
     pub(crate) fn to_bytes(self) -> [u8; 4] {
         let place = |found: Option<usize>| found.unwrap_or(0) as u8;
-        // The hangar index travels in the upper bits of the aircraft byte.
-        let craft = place(Craft::ALL.iter().position(|craft| *craft == self.craft));
+        // Hangar aircraft always fly the Fighter base; when set, the lower 7 bits
+        // carry the fleet index without colliding with the Craft bits.
         let craft = match self.fleet {
-            Some(index) => 0x80 | ((index as u8 & 0x3f) << 1) | craft,
-            None => craft,
+            Some(index) => 0x80 | (index as u8 & 0x7f),
+            None => place(Craft::ALL.iter().position(|craft| *craft == self.craft)),
         };
         [
             place(Mode::ALL.iter().position(|mode| *mode == self.mode)),
@@ -221,13 +230,18 @@ impl Mission {
     /// Reads the choices, unless one of them does not exist here.
     pub(crate) fn from_bytes([mode, craft, airport, airborne]: [u8; 4]) -> Option<Self> {
         let airport = usize::from(airport);
-        let fleet = (craft & 0x80 != 0).then_some(usize::from((craft >> 1) & 0x3f));
+        let fleet = (craft & 0x80 != 0).then_some(usize::from(craft & 0x7f));
         if fleet.is_some_and(|index| index >= FLEET.len()) {
             return None;
         }
+        let craft = if fleet.is_some() {
+            Craft::Fighter
+        } else {
+            *Craft::ALL.get(usize::from(craft & 3))?
+        };
         (airport <= AIRPORTS.len()).then_some(Self {
             mode: *Mode::ALL.get(usize::from(mode))?,
-            craft: *Craft::ALL.get(usize::from(craft & 3))?,
+            craft,
             airport,
             airborne: airborne != 0,
             fleet,
@@ -291,5 +305,49 @@ mod tests {
         assert_eq!(mission.airport(), &ISLAND);
         mission.next_airport(1);
         assert_eq!(mission.airport(), &AIRPORTS[0]);
+    }
+
+    #[test]
+    fn network_bytes_round_trip_every_fleet_aircraft() {
+        for index in 0..FLEET.len() {
+            let mission = Mission {
+                mode: Mode::Open,
+                craft: Craft::Fighter,
+                airport: index % AIRPORTS.len(),
+                airborne: index % 2 == 1,
+                fleet: Some(index),
+            };
+            assert_eq!(
+                Mission::from_bytes(mission.to_bytes()),
+                Some(mission),
+                "{index}"
+            );
+        }
+        for craft in Craft::ALL {
+            let mission = Mission {
+                mode: Mode::Open,
+                craft,
+                fleet: None,
+                ..Mission::default()
+            };
+            assert_eq!(
+                Mission::from_bytes(mission.to_bytes()),
+                Some(mission),
+                "{craft:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn race_and_hypersonic_start_airborne() {
+        for mode in [Mode::Race, Mode::Hypersonic] {
+            let mission = Mission {
+                mode,
+                airborne: false,
+                ..Mission::default()
+            };
+            assert!(mission.starts_airborne(), "{mode:?}");
+            assert_eq!(mission.origin(), "در آسمان");
+        }
     }
 }

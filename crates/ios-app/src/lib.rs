@@ -8,7 +8,7 @@
 
 use std::ffi::{CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, TryLockError};
 
 use audio::Synth;
 use desktop_app::log;
@@ -197,7 +197,9 @@ pub unsafe extern "C" fn game_sound_open(game: *const Game) -> *mut Sound {
     game.game.as_ref().map_or(std::ptr::null_mut(), |game| {
         Box::into_raw(Box::new(Sound {
             synth: game.synth(),
-            stereo: Vec::with_capacity(16_384),
+            // Room for the largest buffer iOS asks for, so the audio thread
+            // does not allocate.
+            stereo: vec![0.0; 16_384],
         }))
     })
 }
@@ -224,13 +226,39 @@ pub unsafe extern "C" fn game_sound(
             std::slice::from_raw_parts_mut(right, frames),
         )
     };
-    sound.stereo.resize(frames * 2, 0.0);
-    sound
-        .synth
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .render(&mut sound.stereo);
-    for (i, pair) in sound.stereo.chunks_exact(2).enumerate() {
+    let needed = frames * 2;
+    if sound.stereo.len() < needed {
+        // Only a larger buffer than any seen before grows the storage.
+        sound.stereo.resize(needed, 0.0);
+    }
+    let stereo = &mut sound.stereo[..needed];
+    match sound.synth.try_lock() {
+        Ok(mut synth) => synth.render(stereo),
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner().render(stereo),
+        // The game thread holds the synthesiser for a moment: keep the audio
+        // thread from waiting and fade the last block instead of blocking.
+        Err(TryLockError::WouldBlock) => {
+            let mut level = 1.0_f32;
+            for sample in stereo.iter_mut() {
+                *sample *= level;
+                level *= 0.995;
+            }
+        }
+    }
+    for (i, pair) in stereo.chunks_exact(2).enumerate() {
         (left[i], right[i]) = (pair[0], pair[1]);
     }
+}
+
+/// Room kept clear at the top and above the home indicator, in pixels.
+/// Call it after `game_open` and whenever the safe area changes.
+///
+/// # Safety
+///
+/// `game` must come from [`game_open`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_safe_edges(game: *mut Game, top: f32, bottom: f32) {
+    // SAFETY: guaranteed by the caller.
+    let game = unsafe { &mut *game };
+    game.guard(|game| game.set_edges(top, bottom));
 }

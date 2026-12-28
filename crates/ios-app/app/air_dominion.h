@@ -8,6 +8,7 @@ typedef struct Sound Sound;
 
 Game *game_open(void *layer, uint32_t width, uint32_t height, float left, float right, float sample_rate);
 void game_resize(Game *game, uint32_t width, uint32_t height, float left, float right);
+void game_safe_edges(Game *game, float top, float bottom);
 void game_touch(Game *game, uint64_t id, int32_t phase, float x, float y);
 void game_pause(Game *game);
 void game_start(Game *game, bool from_runway);

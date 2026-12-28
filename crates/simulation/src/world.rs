@@ -432,7 +432,8 @@ impl World {
 
     /// Whether the player can fire: the fighter always carries live weapons.
     pub fn is_armed(&self) -> bool {
-        self.player().craft == Craft::Fighter && self.driving.is_none()
+        let player = self.player();
+        player.craft == Craft::Fighter && player.carries_weapons() && self.driving.is_none()
     }
 
     /// Cars on the map: three behind the closest terminal, and three that the
@@ -549,9 +550,9 @@ impl World {
     /// so warp never flies the craft into terrain.
     fn warp_flight(&mut self, toggle: bool, dt: f64) {
         let jet = &mut self.jets[0];
-        if toggle && jet.is_alive() {
-            self.warp_on = !self.warp_on;
-        }
+        // Light speed was removed: the toggle never engages warp.
+        let _ = toggle;
+        self.warp_on = false;
         if !jet.is_alive() {
             self.warp_on = false;
         }
@@ -615,7 +616,12 @@ impl World {
                 .unwrap_or(nose);
         }
         let cruise = WARP_SPEED * room;
-        let target = direction * cruise.max(speed);
+        let desired = if room < 1.0 {
+            cruise
+        } else {
+            cruise.max(speed)
+        };
+        let target = direction * desired;
         let velocity = state.velocity.lerp(target, self.warp);
         if velocity.is_finite() {
             jet.set_velocity(velocity);
@@ -1017,7 +1023,7 @@ impl World {
         }
         let stopped = jet.on_ground() && state.velocity.length() < 1.5;
         self.parked = if stopped { self.parked + dt } else { 0.0 };
-        let loadout = jet.craft.loadout();
+        let loadout = jet.loadout();
         let used = jet.structure < STRUCTURE
             || jet.gun.remaining() < loadout.rounds
             || jet.infrared < loadout.infrared
@@ -1035,7 +1041,11 @@ impl World {
     fn refill(&mut self, dt: f64) {
         let armed = self.stage == Stage::Free && self.is_armed();
         let jet = &mut self.jets[0];
-        let empty = jet.gun.remaining() == 0 || jet.missiles_left() == 0 || jet.flares == 0;
+        let loadout = jet.loadout();
+        let empty = (loadout.rounds > 0 && jet.gun.remaining() == 0)
+            || (loadout.infrared > 0 && jet.infrared == 0)
+            || (loadout.radar > 0 && jet.radar == 0)
+            || (loadout.flares > 0 && jet.flares == 0);
         self.dry = if armed && empty { self.dry + dt } else { 0.0 };
         if self.dry > REARM_TIME {
             self.dry = 0.0;
@@ -1145,6 +1155,7 @@ impl World {
                 clearance: clearance(&own, 7.0),
                 aggressive: team == Team::Blue || rank.is_none_or(|rank| rank < 2),
                 missile_locked: jet.lock.locked().is_some(),
+                slot: rank.unwrap_or(0),
             },
             dt,
         );

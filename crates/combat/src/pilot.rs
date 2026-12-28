@@ -25,6 +25,36 @@ pub enum Manoeuvre {
     Extend,
     /// Avoid the ground or a collision.
     Recover,
+    /// Pull up and over a target that is being closed on too fast, to stay behind it.
+    HighYoYo,
+    /// Dive inside the target's turn to gain speed and cut the corner.
+    LowYoYo,
+    /// After flying past the target, reverse hard to bring the nose back.
+    Scissors,
+}
+
+/// Pursuit geometry chosen by [`pursuit_style`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PursuitStyle {
+    /// Aim ahead of the target.
+    Lead,
+    /// Aim at the target.
+    Pure,
+    /// Aim behind the target, to avoid flying past it.
+    Lag,
+}
+
+/// Lead, pure or lag pursuit from the angle off the target's tail and the
+/// closure rate. Fast closure from behind calls for lag, a large angle off
+/// for lead.
+pub fn pursuit_style(angle_off: f64, closure: f64, range: f64) -> PursuitStyle {
+    if closure > 60.0 && range < 1_800.0 && angle_off < 0.9 {
+        PursuitStyle::Lag
+    } else if angle_off > 0.6 {
+        PursuitStyle::Lead
+    } else {
+        PursuitStyle::Pure
+    }
 }
 
 /// Everything the pilot is allowed to know.
@@ -46,6 +76,9 @@ pub struct Situation<'a> {
     pub aggressive: bool,
     /// Whether a missile lock is complete.
     pub missile_locked: bool,
+    /// Place of this aircraft among its side's fighters, 0 for the leader.
+    /// Wingmen use it to attack from different sides.
+    pub slot: usize,
 }
 
 /// Commands for one step.
@@ -141,6 +174,40 @@ impl FighterPilot {
                 let level = DVec3::new(heading.x, heading.y, 0.0).normalize_or(DVec3::X);
                 level + DVec3::Z * 0.16
             }
+            Manoeuvre::HighYoYo => {
+                effort = 0.9;
+                throttle = 0.8;
+                match s.opponent {
+                    // Climb above the target and roll towards it.
+                    Some(opponent) => {
+                        let to = (opponent.position - own.position).normalize_or(heading);
+                        let side = heading.cross(DVec3::Z).normalize_or(DVec3::Y);
+                        let turn = side * side.dot(to).signum();
+                        to * 0.5 + turn * 0.3 - DVec3::Z * 0.8
+                    }
+                    None => heading - DVec3::Z * 0.8,
+                }
+            }
+            Manoeuvre::LowYoYo => {
+                effort = 0.7;
+                throttle = 1.0;
+                match s.opponent {
+                    // Dive under and inside, then pull up to the target.
+                    Some(opponent) => {
+                        let to = (opponent.position - own.position).normalize_or(heading);
+                        let side = heading.cross(DVec3::Z).normalize_or(DVec3::Y);
+                        let turn = side * side.dot(to).signum();
+                        to * 0.6 + turn * 0.4 + DVec3::Z * 0.35
+                    }
+                    None => heading + DVec3::Z * 0.3,
+                }
+            }
+            Manoeuvre::Scissors => {
+                effort = 1.0;
+                throttle = 0.7;
+                let across = heading.cross(DVec3::Z).normalize_or(DVec3::Y) * self.break_side;
+                across + heading * 0.05
+            }
             Manoeuvre::Pursuit => {
                 let (direction, power) = self.pursue(s, &mut out, dt);
                 throttle = power;
@@ -177,7 +244,14 @@ impl FighterPilot {
             }
         }
         if self.commitment > 0.0
-            && matches!(self.manoeuvre, Manoeuvre::BreakTurn | Manoeuvre::Extend)
+            && matches!(
+                self.manoeuvre,
+                Manoeuvre::BreakTurn
+                    | Manoeuvre::Extend
+                    | Manoeuvre::HighYoYo
+                    | Manoeuvre::LowYoYo
+                    | Manoeuvre::Scissors
+            )
         {
             return self.manoeuvre;
         }
@@ -200,6 +274,39 @@ impl FighterPilot {
                 };
                 self.commitment = self.rng.range(1.8, 4.0);
                 return Manoeuvre::BreakTurn;
+            }
+        }
+        if let Some(opponent) = s.opponent {
+            let offset = opponent.position - s.own.position;
+            let range = offset.length().max(1.0);
+            let closure = -(opponent.velocity - s.own.velocity).dot(offset) / range;
+            let ahead = s.own.forward().dot(offset) / range;
+            let behind_target = offset.dot(opponent.velocity.normalize_or(DVec3::X)) > 0.3 * range;
+            // Flew past the target: it is behind and close. Reverse.
+            if ahead < -0.2 && range < 1_200.0 {
+                let right = -s.own.velocity.cross(DVec3::Z);
+                self.break_side = if right.dot(offset) > 0.0 { 1.0 } else { -1.0 };
+                self.commitment = 2.0 + 1.5 * self.skill;
+                return Manoeuvre::Scissors;
+            }
+            // Closing too fast from behind: go up and over to keep the position.
+            if behind_target
+                && ahead > 0.5
+                && closure > 90.0
+                && s.air.true_airspeed >= CORNER_SPEED - 25.0
+                && (250.0..1_300.0).contains(&range)
+            {
+                self.commitment = 2.5;
+                return Manoeuvre::HighYoYo;
+            }
+            // Slow, with the target turning across: dive inside its turn.
+            let angle_off = offset.angle_between(opponent.velocity);
+            if s.air.true_airspeed < CORNER_SPEED - 25.0
+                && (500.0..2_000.0).contains(&range)
+                && angle_off > 0.5
+            {
+                self.commitment = 2.5;
+                return Manoeuvre::LowYoYo;
             }
         }
         Manoeuvre::Pursuit
@@ -227,13 +334,37 @@ impl FighterPilot {
             return (own.forward() - DVec3::Z * 0.6, 0.8);
         }
         if !s.aggressive {
-            // Wingmen hold an offset and wait for their turn.
-            let side = offset.cross(DVec3::Z).normalize_or(DVec3::Y) * self.break_side;
-            let point = opponent.position + side * 2_200.0 - DVec3::Z * 700.0;
-            return ((point - own.position), 0.82);
+            // Wingmen hold an offset and wait for their turn, each on its own
+            // side and height so they do not stack on one line.
+            let slot = s.slot as f64;
+            let flank = if s.slot % 2 == 0 { 1.0 } else { -1.0 };
+            let side = offset.cross(DVec3::Z).normalize_or(DVec3::Y) * flank;
+            let spread = 2_200.0 + 500.0 * (slot / 2.0).floor();
+            let height = 700.0 + 250.0 * (slot % 3.0);
+            let trail = opponent.velocity.normalize_or(DVec3::X) * (300.0 * slot.min(3.0));
+            let point = opponent.position + side * spread - DVec3::Z * height - trail;
+            return (point - own.position, 0.82);
         }
 
         let mut direction = offset;
+        let angle_off = offset.angle_between(opponent.velocity);
+        match pursuit_style(angle_off, closure, range) {
+            PursuitStyle::Lag if range >= 1_600.0 || closure > 90.0 => {
+                // Aim behind the target.
+                direction = opponent.position
+                    - opponent.velocity.normalize_or(DVec3::X) * (range * 0.25).min(500.0)
+                    - own.position;
+            }
+            PursuitStyle::Lead if range >= 1_600.0 => {
+                direction += opponent.velocity * (range / 700.0).min(5.0);
+            }
+            _ => {}
+        }
+        // Attackers on the same target split to either side a little.
+        if s.slot > 0 && range > 900.0 {
+            let flank = if s.slot % 2 == 0 { 1.0 } else { -1.0 };
+            direction += offset.cross(DVec3::Z).normalize_or(DVec3::Y) * flank * 250.0;
+        }
         if range < 1_600.0 {
             if let Some(shot) = gun_solution(own.position, own.velocity, opponent, s.air.density) {
                 direction = shot.direction * range;
@@ -323,6 +454,7 @@ mod tests {
             clearance: 3_000.0,
             aggressive: true,
             missile_locked: false,
+            slot: 0,
         }
     }
 
@@ -373,5 +505,134 @@ mod tests {
         s.clearance = 50.0;
         pilot.decide(&s, 0.01);
         assert_eq!(pilot.manoeuvre(), Manoeuvre::Recover);
+    }
+}
+
+#[cfg(test)]
+mod tactics_tests {
+    use super::*;
+    use flight_model::EntityId;
+
+    fn own(speed: f64) -> FlightState {
+        FlightState {
+            position: DVec3::Z * -4_000.0,
+            velocity: DVec3::X * speed,
+            ..FlightState::default()
+        }
+    }
+
+    fn track(position: DVec3, velocity: DVec3) -> TargetTrack {
+        TargetTrack {
+            id: EntityId(1),
+            position,
+            velocity,
+            age: 0.0,
+        }
+    }
+
+    fn situation<'a>(
+        own: &'a FlightState,
+        air: &'a AirData,
+        opponent: &'a TargetTrack,
+    ) -> Situation<'a> {
+        Situation {
+            own,
+            air,
+            opponent: Some(opponent),
+            opponent_nose: DVec3::X,
+            threat: None,
+            clearance: 3_000.0,
+            aggressive: true,
+            missile_locked: false,
+            slot: 0,
+        }
+    }
+
+    #[test]
+    fn pursuit_style_switches_between_lead_lag_and_pure() {
+        assert_eq!(pursuit_style(0.1, 120.0, 900.0), PursuitStyle::Lag);
+        assert_eq!(pursuit_style(1.2, 0.0, 2_500.0), PursuitStyle::Lead);
+        assert_eq!(pursuit_style(0.1, 0.0, 2_500.0), PursuitStyle::Pure);
+        assert_eq!(pursuit_style(0.1, 120.0, 3_000.0), PursuitStyle::Pure);
+    }
+
+    #[test]
+    fn flying_past_the_target_starts_a_scissors_reversal() {
+        let own = own(260.0);
+        let air = own.air_data(DVec3::ZERO);
+        // Target behind and to the side, flying away across, not chasing us.
+        let target = track(DVec3::new(-600.0, 300.0, -4_000.0), DVec3::Y * 200.0);
+        let mut pilot = FighterPilot::new(0.8, 5);
+        let mut s = situation(&own, &air, &target);
+        s.opponent_nose = DVec3::Y;
+        pilot.decide(&s, 0.01);
+        assert_eq!(pilot.manoeuvre(), Manoeuvre::Scissors);
+    }
+
+    #[test]
+    fn closing_fast_from_behind_starts_a_high_yo_yo() {
+        let own = own(340.0);
+        let air = own.air_data(DVec3::ZERO);
+        let target = track(DVec3::new(800.0, 0.0, -4_000.0), DVec3::X * 200.0);
+        let mut pilot = FighterPilot::new(0.8, 5);
+        let commands = pilot.decide(&situation(&own, &air, &target), 0.01);
+        assert_eq!(pilot.manoeuvre(), Manoeuvre::HighYoYo);
+        assert!(commands.controls.pitch.is_finite());
+    }
+
+    #[test]
+    fn a_slow_fighter_with_the_target_crossing_uses_a_low_yo_yo() {
+        let own = own(170.0);
+        let air = own.air_data(DVec3::ZERO);
+        let target = track(DVec3::new(900.0, 300.0, -4_000.0), DVec3::Y * 200.0);
+        let mut pilot = FighterPilot::new(0.8, 5);
+        pilot.decide(&situation(&own, &air, &target), 0.01);
+        assert_eq!(pilot.manoeuvre(), Manoeuvre::LowYoYo);
+    }
+
+    #[test]
+    fn ground_recovery_still_overrides_the_new_manoeuvres() {
+        let own = own(340.0);
+        let air = own.air_data(DVec3::ZERO);
+        let target = track(DVec3::new(800.0, 0.0, -4_000.0), DVec3::X * 200.0);
+        let mut pilot = FighterPilot::new(0.8, 5);
+        let mut s = situation(&own, &air, &target);
+        s.clearance = 100.0;
+        pilot.decide(&s, 0.01);
+        assert_eq!(pilot.manoeuvre(), Manoeuvre::Recover);
+    }
+
+    #[test]
+    fn wingmen_on_different_slots_take_different_lines() {
+        let own = own(250.0);
+        let air = own.air_data(DVec3::ZERO);
+        let target = track(DVec3::new(3_000.0, 0.0, -4_000.0), DVec3::X * 220.0);
+        let mut results = Vec::new();
+        for slot in 0..3 {
+            let mut pilot = FighterPilot::new(0.6, 9);
+            let mut s = situation(&own, &air, &target);
+            s.aggressive = false;
+            s.slot = slot;
+            let c = pilot.decide(&s, 0.01);
+            results.push((c.controls.roll, c.controls.pitch));
+        }
+        assert!(
+            results[0] != results[1] || results[1] != results[2],
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn the_same_seed_gives_the_same_commands() {
+        let own = own(300.0);
+        let air = own.air_data(DVec3::ZERO);
+        let target = track(DVec3::new(800.0, 200.0, -4_000.0), DVec3::X * 200.0);
+        let run = || {
+            let mut pilot = FighterPilot::new(0.7, 11);
+            (0..600)
+                .map(|_| pilot.decide(&situation(&own, &air, &target), 1.0 / 120.0))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(run(), run());
     }
 }

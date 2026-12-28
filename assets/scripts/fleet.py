@@ -8,6 +8,15 @@ fictional X-99 Phantom (forward-swept waverider with plasma nozzles).
 
 Coordinates follow generate_models: x to the right, s forward along the
 fuselage, z up, in metres. The centre of mass is near s = 0.
+
+Fixed / mobile edition (team copy, drop-in for assets/scripts/fleet.py):
+- `wing()` lofts through the caller's `pt`, so the 180-degree `_Turned`
+  rotation is applied to the wings too. `Builder.surface` used the unturned
+  module-level `pt`, which mirrored the F-14, F-22, Su-57 and SR-71 wings
+  nose-to-tail and left the wingtip nav lights away from the tips.
+- Mobile tessellation (fuselage n = 16, tubes/nozzles n = 12..16, wings
+  n = 8 with 2 spans, light wheels, coarser logo decals).
+- Three levels of detail: LOD0, LOD1 and a far LOD2 without landing gear.
 """
 
 import math
@@ -54,13 +63,13 @@ def _ring(x, s, z, w, top, bottom, n=28, sharp=2.0):
     return pts
 
 
-def fuselage(b, pt, name, stations, mat, n=28, sharp=2.0):
+def fuselage(b, pt, name, stations, mat, n=16, sharp=2.0):
     """stations: (s, x_centre, z_centre, half_width, top, bottom)."""
     rings = [[pt(x, s, z) for x, s, z in _ring(xc, s, zc, w, t, bo, n, sharp)] for s, xc, zc, w, t, bo in stations]
     return b.loft(name, rings, mat, (True, True), 40)
 
 
-def tube(b, pt, name, x, z, profile, mat, n=24, scale_z=1.0):
+def tube(b, pt, name, x, z, profile, mat, n=14, scale_z=1.0):
     """Round body along s: profile of (s, radius)."""
     rings = []
     for s, r in profile:
@@ -96,39 +105,83 @@ def fin(b, pt, name, x, base_z, stations, thickness, mat, cant=0.0, side=1.0):
     return b.loft(name, rings, mat, (True, True), 32)
 
 
-def wing(b, name, sections, mat, side=1.0):
-    secs = [(side * x, z, lead, trail, t) for x, z, lead, trail, t in sections]
-    return b.surface(name, secs, mat, n=14, spans=4)
+def wing(b, pt, name, sections, mat, side=1.0, n=8, spans=2):
+    """Aerofoil loft through (x, z, s_lead, s_trail, thickness), like
+    Builder.surface, but through the caller's `pt` so the 180-degree turn of
+    `_Turned` is applied (Builder.surface uses the unturned module-level pt,
+    which mirrors the wings nose-to-tail)."""
+    sections = [(side * x, z, lead, trail, t) for x, z, lead, trail, t in sections]
+    rows = []
+    for a, c in zip(sections[:-1], sections[1:]):
+        for k in range(spans):
+            rows.append([p + (q - p) * k / spans for p, q in zip(a, c)])
+    rows.append(list(sections[-1]))
+    sx = sections[-1][0] - sections[0][0]
+    sz = sections[-1][1] - sections[0][1]
+    ln = math.hypot(sx, sz)
+    ux, uz = sz / ln, -sx / ln  # perpendicular pointing roughly upward
+    if uz < 0:
+        ux, uz = -ux, -uz
+    rings = []
+    for x, z, lead, trail, thick in rows:
+        ring = []
+        for k in range(2 * n):
+            sd = 1 if k < n else -1
+            f = k / n if k < n else (2 * n - k) / n
+            c = 0.5 - 0.5 * math.cos(math.pi * f)
+            y = 5 * thick * (0.2969 * math.sqrt(c) - 0.126 * c - 0.3516 * c * c + 0.2843 * c ** 3 - 0.1036 * c ** 4)
+            off = sd * y * (trail - lead)
+            ring.append(pt(x + ux * off, lead + c * (trail - lead), z + uz * off))
+        rings.append(ring)
+    return b.loft(name, rings, mat, (True, True), 32)
 
 
 def nozzle_round(b, pt, mats, name, x, z, s_front, s_back, radius, glow=None):
-    tube(b, pt, name, x, z, [(s_front, radius * 1.08), (s_back, radius)], mats["dark_metal"], 20)
-    tube(b, pt, name + "_core", x, z, [(s_back + 0.02, radius * 0.86), (s_back - 0.25, radius * 0.8)], glow or mats["intake"], 20)
+    # Convergent-divergent nozzle: throat, then divergence to the exit plane.
+    # `s_back` stays the exit plane, so the nozzle anchor does not move.
+    tube(b, pt, name, x, z, [(s_front, radius * 1.08), (s_back + 0.3, radius * 1.0), (s_back, radius * 0.94)],
+         mats["dark_metal"], 14)
+    tube(b, pt, name + "_core", x, z, [(s_back + 0.02, radius * 0.84), (s_back - 0.22, radius * 0.78)],
+         glow or mats["intake"], 14)
+
+
+def light_wheel(b, centre, radius, width, tyre, hub, n=12):
+    """Same tyre and rim outline as Builder.wheel, with 12 segments and no bolts."""
+    x, y, z = centre
+    w = width / 2
+    profile = [(-w, 0.55), (-w, 0.95), (-w * 0.6, 1.0), (w * 0.6, 1.0), (w, 0.95), (w, 0.55)]
+    rings = [[(x + px, y + radius * pr * math.cos(TAU * k / n), z + radius * pr * math.sin(TAU * k / n)) for k in range(n)]
+             for px, pr in profile]
+    b.loft("tyre", rings, tyre, (True, True), 32)
+    rings = [[(x + sx * w * 1.02, y + radius * 0.56 * math.cos(TAU * k / n), z + radius * 0.56 * math.sin(TAU * k / n))
+              for k in range(n)] for sx in (-1, 1)]
+    b.loft("hub", rings, hub, (True, True), 32)
 
 
 def gear(b, pt, mats, nose_s, main_s, track, height, wheel_r=0.36):
     with b.group("gear_nose", pt(0.0, nose_s, -0.4), (1, 0, 0)):
-        b.rod("gear_nose_leg", pt(0.0, nose_s, -0.35), pt(0.0, nose_s, -height + wheel_r), 0.07, mats["strut"], 8)
-        b.wheel(pt(0.0, nose_s, -height + wheel_r), wheel_r * 0.8, 0.18, mats["rubber"], mats["strut"])
+        b.rod("gear_nose_leg", pt(0.0, nose_s, -0.35), pt(0.0, nose_s, -height + wheel_r), 0.07, mats["strut"], 6)
+        light_wheel(b, pt(0.0, nose_s, -height + wheel_r), wheel_r * 0.8, 0.18, mats["rubber"], mats["strut"])
     for side, tag in ((1.0, "R"), (-1.0, "L")):
         with b.group("gear_main_" + tag, pt(side * track, main_s, -0.4), (0, 1, 0)):
-            b.rod("gear_main_leg", pt(side * track, main_s, -0.35), pt(side * track, main_s, -height + wheel_r), 0.09, mats["strut"], 8)
-            b.wheel(pt(side * track, main_s, -height + wheel_r), wheel_r, 0.26, mats["rubber"], mats["strut"])
+            b.rod("gear_main_leg", pt(side * track, main_s, -0.35), pt(side * track, main_s, -height + wheel_r), 0.09,
+                  mats["strut"], 6)
+            light_wheel(b, pt(side * track, main_s, -height + wheel_r), wheel_r, 0.26, mats["rubber"], mats["strut"])
 
 
 def canopy(b, pt, mats, s_front, s_back, z, width, height, glass=None):
     rings = []
     length = s_front - s_back
-    steps = 10
+    steps = 8
     for k in range(steps + 1):
         f = k / steps
         s = s_back + length * f
         r = math.sin(math.pi * min(1.0, 0.15 + 0.85 * f)) ** 0.6
-        rings.append([pt(width * r * math.cos(math.pi * j / 12), s, z + height * r * math.sin(math.pi * j / 12)) for j in range(13)])
+        rings.append([pt(width * r * math.cos(math.pi * j / 8), s, z + height * r * math.sin(math.pi * j / 8)) for j in range(9)])
     return b.loft("canopy", rings, glass or mats["glass"], (True, True), 40)
 
 
-def logo_on_fins(b, kit, fins, size, white=True):
+def logo_on_fins(b, kit, fins, size, white=True, step=0.6):
     if not fins:
         return
     tree = brand.surface_of(fins)
@@ -142,7 +195,7 @@ def logo_on_fins(b, kit, fins, size, white=True):
         cz = min(zs) + 0.55 * (max(zs) - min(zs))
         side = 1.0 if cx >= 0 else -1.0
         place = brand.onto(tree, (cx + side * 0.3, cy, cz), (0, -side, 0), (0, 0, 1), 1.0)
-        brand.decal(b, "logo", brand.moved(brand.MARK, 0, 0, size), place, ink, 0.006, 0.2)
+        brand.decal(b, "logo", brand.moved(brand.MARK, 0, 0, size), place, ink, 0.006, step)
 
 
 def mats_ink(kit, white):
@@ -183,8 +236,8 @@ def build_f14(kit):
         b.mesh("intake_mouth", lip, [tuple(range(16))], mats["intake"])
         # Swing wing in the spread position, with glove.
         glove = [(side * 1.0, 0.1, 3.4, -1.2, 0.07), (side * 3.0, 0.1, 2.2, -1.6, 0.06)]
-        wing(b, "glove", glove, skin)
-        wing(b, "wing", [(side * 2.8, 0.1, 2.0, -1.8, 0.05), (side * 9.6, 0.15, -1.3, -3.6, 0.03)], skin)
+        wing(b, pt, "glove", glove, skin)
+        wing(b, pt, "wing", [(side * 2.8, 0.1, 2.0, -1.8, 0.05), (side * 9.6, 0.15, -1.3, -3.6, 0.03)], skin)
         plate(b, pt, "stab", [(side * 1.0, -6.2), (side * 4.6, -8.4), (side * 4.4, -9.6), (side * 1.0, -8.8)], 0.0, 0.12, skin)
         nozzle_round(b, pt, mats, "nozzle", side * 1.05, 0.0, -8.2, -9.7, 0.55)
     fins = []
@@ -209,7 +262,7 @@ def build_f22(kit):
     canopy(b, pt, mats, 6.4, 3.2, 0.5, 0.52, 0.55, mats["gold_glass"])
     for side in (1.0, -1.0):
         # Diamond wing: swept leading edge, forward-swept trailing edge.
-        wing(b, "wing", [(side * 1.6, -0.05, 3.6, -4.6, 0.05), (side * 6.8, 0.0, -2.4, -4.9, 0.025)], skin)
+        wing(b, pt, "wing", [(side * 1.6, -0.05, 3.6, -4.6, 0.05), (side * 6.8, 0.0, -2.4, -4.9, 0.025)], skin)
         # Caret intake beside the nose.
         rings = []
         for s, w, h in ((4.6, 0.42, 0.40), (2.0, 0.55, 0.45)):
@@ -247,7 +300,7 @@ def build_su57(kit):
     plate(b, pt, "blend", [(-2.6, 3.2), (2.6, 3.2), (3.0, -6.8), (0.0, -8.2), (-3.0, -6.8)], -0.05, 0.5, skin)
     canopy(b, pt, mats, 6.8, 3.6, 0.5, 0.55, 0.58)
     for side in (1.0, -1.0):
-        wing(b, "wing", [(side * 2.4, -0.05, 2.2, -5.6, 0.05), (side * 7.0, 0.0, -2.6, -6.2, 0.025)], skin)
+        wing(b, pt, "wing", [(side * 2.4, -0.05, 2.2, -5.6, 0.05), (side * 7.0, 0.0, -2.6, -6.2, 0.025)], skin)
         # Leading-edge root extension.
         plate(b, pt, "lerx", [(side * 0.8, 5.6), (side * 2.5, 2.4), (side * 2.4, 0.6), (side * 0.9, 1.4)], 0.05, 0.12, skin)
         tube(b, pt, "nacelle", side * 1.35, -0.25, [(3.2, 0.62), (-5.8, 0.70), (-7.4, 0.62)], skin, 20)
@@ -281,7 +334,7 @@ def build_b2(kit):
     fuselage(b, pt, "body", [
         (10.2, 0, 0.1, 0.2, 0.1, 0.1), (7.0, 0, 0.2, 2.4, 0.9, 0.5), (3.0, 0, 0.3, 3.6, 1.35, 0.7),
         (-1.0, 0, 0.3, 3.8, 1.4, 0.75), (-5.0, 0, 0.2, 3.0, 1.0, 0.6), (-9.4, 0, 0.1, 1.2, 0.35, 0.25),
-    ], skin, sharp=3.0)
+    ], skin, n=36, sharp=3.0)
     canopy(b, pt, mats, 6.6, 4.2, 1.0, 0.9, 0.45)
     for side in (1.0, -1.0):
         # Flush dorsal intakes.
@@ -296,7 +349,7 @@ def build_b2(kit):
     # CiaNet emblem on the upper centre body.
     tree = brand.surface_of([p for p in b.parts if p.name == "body"])
     place = brand.onto(tree, (0.0, pt(0, -1.5, 0)[1], 3.0), (1, 0, 0), (0, 1, 0), 3.0)
-    brand.decal(b, "logo", brand.moved(brand.MARK, 0, 0, 1.8), place, mats["white"], 0.006, 0.2)
+    brand.decal(b, "logo", brand.moved(brand.MARK, 0, 0, 1.8), place, mats["white"], 0.006, 0.45)
     nav_lights(b, pt, mats, [(26.2, -7.9, 0.0), (-26.2, -7.9, 0.0)])
     gear(b, pt, mats, 6.0, -1.0, 6.2, 2.6, 0.5)
     return b
@@ -318,7 +371,7 @@ def build_sr71(kit):
     canopy(b, pt, mats, 8.6, 6.4, 0.5, 0.48, 0.42)
     for side in (1.0, -1.0):
         # Delta wing outboard of the nacelle.
-        wing(b, "wing", [(side * 3.0, -0.1, -3.0, -12.6, 0.05), (side * 8.4, -0.05, -10.0, -13.2, 0.025)], skin)
+        wing(b, pt, "wing", [(side * 3.0, -0.1, -3.0, -12.6, 0.05), (side * 8.4, -0.05, -10.0, -13.2, 0.025)], skin)
         # Big nacelle with spike cone.
         tube(b, pt, "nacelle", side * 3.0, -0.1, [(1.2, 0.95), (-2.0, 1.15), (-9.0, 1.15), (-12.8, 0.95), (-13.8, 0.75)], skin, 24)
         tube(b, pt, "spike", side * 3.0, -0.1, [(4.4, 0.02), (2.6, 0.45), (1.2, 0.78)], mats["dark_metal"], 24)
@@ -393,4 +446,18 @@ class _Turned:
 
 
 def models(kit):
-    return {name: ((lambda build=build: build(_Turned(kit))), False, ((0.2, 0.1),)) for name, build in NAMES.items()}
+    # Three levels like the player jet: full, reduced, and a far silhouette
+    # without the landing gear (see reduced() in generate_models).
+    return {name: ((lambda build=build: build(_Turned(kit))), False, LODS.get(name, ((0.5, 0.12), (0.12, 0.9))))
+            for name, build in NAMES.items()}
+
+
+# (kept share of triangles, smallest part in metres) for LOD1 and LOD2.
+LODS = {
+    "f14_tomcat": ((0.5, 0.12), (0.12, 0.9)),
+    "f22_raptor": ((0.5, 0.12), (0.12, 0.9)),
+    "su57_felon": ((0.5, 0.12), (0.12, 0.9)),
+    "b2_spirit": ((0.5, 0.12), (0.12, 0.9)),
+    "sr71_blackbird": ((0.5, 0.12), (0.12, 0.9)),
+    "x99_phantom": ((0.5, 0.12), (0.12, 0.9)),
+}

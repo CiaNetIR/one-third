@@ -547,6 +547,7 @@ pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
         s = s.min(size.0 as f32 / 1_760.0) * TOUCH_ZOOM;
     }
     let size = vec2(size.0 as f32, size.1 as f32);
+    let safe_top = session.touch.map_or(0.0, |m| m.top * size.y);
     let eye = session.eye();
     let world = &session.world;
     let player = world.player();
@@ -556,7 +557,7 @@ pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
     }
     if let Some((car, _, _)) = session.driven() {
         let heading = car.heading().to_degrees().rem_euclid(360.0) as f32;
-        compass(canvas, heading, vec2(size.x * 0.5, 62.0 * s), s);
+        compass(canvas, heading, vec2(size.x * 0.5, 62.0 * s + safe_top), s);
         guides(canvas, session, &eye, size, s);
         drive::instruments(canvas, car, size, session.touch.is_some(), s);
         messages(canvas, session, size, s);
@@ -638,7 +639,7 @@ pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
     compass(
         canvas,
         t.heading_degrees as f32,
-        vec2(centre.x, 62.0 * s),
+        vec2(centre.x, 62.0 * s + safe_top),
         s,
     );
 
@@ -677,7 +678,7 @@ pub(crate) fn draw(canvas: &mut Canvas, session: &Session, size: (u32, u32)) {
         |margins| {
             vec2(
                 margins.left * size.y + 36.0 * s + radius,
-                100.0 * s + radius,
+                112.0 * s + margins.top * size.y + radius,
             )
         },
     );
@@ -699,7 +700,10 @@ fn status(canvas: &mut Canvas, session: &Session, size: Vec2, s: f32) {
     let high = session
         .touch
         .map_or(size - Vec2::splat(36.0 * s), |margins| {
-            vec2(size.x - margins.right * size.y - 36.0 * s, 316.0 * s)
+            vec2(
+                size.x - margins.right * size.y - 36.0 * s,
+                316.0 * s + margins.top * size.y,
+            )
         });
     let armed = session.world.is_armed();
     let rows = if armed { 6.0 } else { 4.0 };
@@ -774,7 +778,10 @@ fn status(canvas: &mut Canvas, session: &Session, size: Vec2, s: f32) {
 fn messages(canvas: &mut Canvas, session: &Session, size: Vec2, s: f32) {
     let world = &session.world;
     let margins = session.touch.unwrap_or_default();
-    let top = vec2(margins.left * size.y + 36.0 * s, 34.0 * s);
+    let top = vec2(
+        margins.left * size.y + 36.0 * s,
+        34.0 * s + margins.top * size.y,
+    );
     if world.is_peaceful() {
         let own = world
             .driving()
@@ -811,7 +818,7 @@ fn messages(canvas: &mut Canvas, session: &Session, size: Vec2, s: f32) {
         226.0 * s
     } else {
         150.0 * s
-    };
+    } + margins.top * size.y;
     for message in &session.messages {
         let mut color = message.color;
         color[3] *= message.left.min(1.0);
@@ -826,7 +833,7 @@ fn messages(canvas: &mut Canvas, session: &Session, size: Vec2, s: f32) {
     }
     if let Some((text, color)) = hint(session) {
         let share = if session.touch.is_some() { 0.67 } else { 0.75 };
-        let at = vec2(size.x * 0.5, size.y * share);
+        let at = vec2(size.x * 0.5, size.y * share - margins.bottom * size.y);
         let text = if session.touch.is_some() {
             without_keys(text)
         } else {

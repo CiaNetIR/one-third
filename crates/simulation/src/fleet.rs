@@ -2,7 +2,7 @@
 //! Persian specification sheet.
 
 use aircraft_systems::TurbofanSpec;
-use flight_model::Airframe;
+use flight_model::{Airframe, LandingGear, Strut};
 use glam::DVec3;
 
 use crate::{Craft, Loadout};
@@ -178,7 +178,7 @@ pub const FLEET: [Aircraft; 34] = [
         6_100.0,
         0.95,
         Fighter,
-        None,
+        Some("f15_eagle"),
     ),
     plane(
         "F-16 Fighting Falcon",
@@ -199,7 +199,7 @@ pub const FLEET: [Aircraft; 34] = [
         3_200.0,
         0.62,
         Fighter,
-        None,
+        Some("f16_falcon"),
     ),
     plane(
         "F/A-18E Super Hornet",
@@ -220,7 +220,7 @@ pub const FLEET: [Aircraft; 34] = [
         6_780.0,
         0.95,
         Fighter,
-        None,
+        Some("fa18_hornet"),
     ),
     plane(
         "F-22 Raptor",
@@ -262,7 +262,7 @@ pub const FLEET: [Aircraft; 34] = [
         8_280.0,
         0.8,
         Fighter,
-        None,
+        Some("f35_lightning"),
     ),
     plane(
         "F-5 Tiger II",
@@ -283,7 +283,7 @@ pub const FLEET: [Aircraft; 34] = [
         2_000.0,
         0.45,
         Fighter,
-        None,
+        Some("f5_tiger"),
     ),
     plane(
         "F-4 Phantom II",
@@ -304,7 +304,7 @@ pub const FLEET: [Aircraft; 34] = [
         6_000.0,
         1.1,
         Fighter,
-        None,
+        Some("f4_phantom"),
     ),
     plane(
         "A-10 Thunderbolt II",
@@ -325,7 +325,7 @@ pub const FLEET: [Aircraft; 34] = [
         4_850.0,
         0.5,
         Fighter,
-        None,
+        Some("a10_warthog"),
     ),
     plane(
         "B-2 Spirit",
@@ -367,7 +367,7 @@ pub const FLEET: [Aircraft; 34] = [
         88_000.0,
         2.2,
         Bomber,
-        None,
+        Some("b1b_lancer"),
     ),
     plane(
         "B-52 Stratofortress",
@@ -388,7 +388,7 @@ pub const FLEET: [Aircraft; 34] = [
         140_000.0,
         2.6,
         Bomber,
-        None,
+        Some("b52_stratofortress"),
     ),
     plane(
         "B-21 Raider",
@@ -409,7 +409,7 @@ pub const FLEET: [Aircraft; 34] = [
         60_000.0,
         1.4,
         Bomber,
-        None,
+        Some("b21_raider"),
     ),
     plane(
         "MiG-29 Fulcrum",
@@ -430,7 +430,7 @@ pub const FLEET: [Aircraft; 34] = [
         3_500.0,
         0.9,
         Fighter,
-        None,
+        Some("mig29_fulcrum"),
     ),
     plane(
         "MiG-31 Foxhound",
@@ -451,7 +451,7 @@ pub const FLEET: [Aircraft; 34] = [
         16_350.0,
         1.5,
         Fighter,
-        None,
+        Some("mig31_foxhound"),
     ),
     plane(
         "Su-27 Flanker",
@@ -472,7 +472,7 @@ pub const FLEET: [Aircraft; 34] = [
         9_400.0,
         1.1,
         Fighter,
-        None,
+        Some("su27_flanker"),
     ),
     plane(
         "Su-30 Flanker-C",
@@ -493,7 +493,7 @@ pub const FLEET: [Aircraft; 34] = [
         9_640.0,
         1.15,
         Fighter,
-        None,
+        Some("su30_flanker"),
     ),
     plane(
         "Su-33 Flanker-D",
@@ -514,7 +514,7 @@ pub const FLEET: [Aircraft; 34] = [
         9_500.0,
         1.15,
         Fighter,
-        None,
+        Some("su33_flanker"),
     ),
     plane(
         "Su-35 Flanker-E",
@@ -535,7 +535,7 @@ pub const FLEET: [Aircraft; 34] = [
         11_500.0,
         1.2,
         Fighter,
-        None,
+        Some("su35_flanker"),
     ),
     plane(
         "Su-57 Felon",
@@ -577,7 +577,7 @@ pub const FLEET: [Aircraft; 34] = [
         4_700.0,
         0.8,
         Fighter,
-        None,
+        Some("rafale"),
     ),
     plane(
         "Eurofighter Typhoon",
@@ -598,7 +598,7 @@ pub const FLEET: [Aircraft; 34] = [
         5_000.0,
         0.85,
         Fighter,
-        None,
+        Some("typhoon"),
     ),
     plane(
         "Saab JAS 39 Gripen",
@@ -619,7 +619,7 @@ pub const FLEET: [Aircraft; 34] = [
         3_000.0,
         0.55,
         Fighter,
-        None,
+        Some("gripen"),
     ),
     plane(
         "Mirage 2000",
@@ -640,7 +640,7 @@ pub const FLEET: [Aircraft; 34] = [
         3_160.0,
         0.7,
         Fighter,
-        None,
+        Some("mirage_2000"),
     ),
     plane(
         "Panavia Tornado",
@@ -661,7 +661,7 @@ pub const FLEET: [Aircraft; 34] = [
         4_800.0,
         0.9,
         Fighter,
-        None,
+        Some("tornado"),
     ),
     plane(
         "Chengdu J-10C",
@@ -682,7 +682,7 @@ pub const FLEET: [Aircraft; 34] = [
         4_500.0,
         0.7,
         Fighter,
-        None,
+        Some("j10c"),
     ),
     plane(
         "Chengdu J-20",
@@ -703,7 +703,7 @@ pub const FLEET: [Aircraft; 34] = [
         11_000.0,
         1.1,
         Fighter,
-        None,
+        Some("j20_mighty_dragon"),
     ),
     plane(
         "Shenyang J-35",
@@ -724,7 +724,7 @@ pub const FLEET: [Aircraft; 34] = [
         8_000.0,
         1.0,
         Fighter,
-        None,
+        Some("j35"),
     ),
     plane(
         "Mitsubishi F-2",
@@ -745,7 +745,7 @@ pub const FLEET: [Aircraft; 34] = [
         3_600.0,
         0.65,
         Fighter,
-        None,
+        Some("f2"),
     ),
     plane(
         "North American X-15",
@@ -766,7 +766,7 @@ pub const FLEET: [Aircraft; 34] = [
         8_100.0,
         3.0,
         Experimental,
-        None,
+        Some("x15"),
     ),
     plane(
         "Lockheed SR-71 Blackbird",
@@ -808,7 +808,7 @@ pub const FLEET: [Aircraft; 34] = [
         700.0,
         0.6,
         Experimental,
-        None,
+        Some("x43a"),
     ),
     plane(
         "Boeing X-51A Waverider",
@@ -829,7 +829,7 @@ pub const FLEET: [Aircraft; 34] = [
         900.0,
         0.7,
         Experimental,
-        None,
+        Some("x51a_waverider"),
     ),
     plane(
         "X-99 Phantom",
@@ -875,13 +875,14 @@ impl Aircraft {
     /// Aerodynamic data scaled from the multirole fighter.
     pub fn airframe(&self) -> Airframe {
         let base = Airframe::MULTIROLE;
-        let scale = (self.mass / base.empty_mass).max(0.05);
+        let scale = (self.mass / base.empty_mass).max(0.20);
+        let span_ratio = (self.span / base.span).max(0.55);
         // Wave drag falls as the design Mach number grows, so hypersonic
         // aircraft keep accelerating where fighters stop.
         let wave = base.wave_drag * (2.0 / self.max_mach.max(0.6)).powf(3.2);
         Airframe {
             empty_mass: self.mass,
-            inertia: base.inertia * scale * (self.span / base.span).powi(2),
+            inertia: base.inertia * scale * span_ratio.powi(2),
             wing_area: self.wing_area,
             span: self.span,
             chord: self.wing_area / self.span,
@@ -897,6 +898,13 @@ impl Aircraft {
                 0.30
             } else {
                 base.max_angle_of_attack
+            },
+            // Bombers carry powerful high-lift flaps, so they lift off within
+            // the runway despite their wing loading.
+            flap_lift: if self.role == Role::Bomber {
+                0.85
+            } else {
+                base.flap_lift
             },
             ..base
         }
@@ -969,9 +977,73 @@ impl Aircraft {
     }
 }
 
-/// Inertia helper kept for tests of the scaling.
-pub fn span_inertia(span: f64) -> DVec3 {
-    DVec3::splat(span)
+/// Share of the gross mass that rests on the nose gear when parked.
+const NOSE_SHARE: f64 = 0.12;
+/// Damping ratio of the oleo struts: firm, without bouncing back.
+const DAMPING_RATIO: f64 = 0.75;
+
+/// A strut sized for the share of the weight it carries.
+fn strut(contact: DVec3, held_mass: f64, omega: f64, stroke: f64, main: bool) -> Strut {
+    // k = m·ω² puts the bounce frequency at ω; c = 2·ζ·√(k·m) sets the damping.
+    let stiffness = held_mass * omega * omega;
+    Strut {
+        contact,
+        stiffness,
+        damping: 2.0 * DAMPING_RATIO * (stiffness * held_mass).sqrt(),
+        stroke,
+        steers: !main,
+        brakes: main,
+    }
+}
+
+impl Aircraft {
+    /// Landing gear sized for this aircraft's mass, span and role.
+    ///
+    /// The track grows with the span, the legs with the mass, and the spring
+    /// rates follow `k = m·ω²` with a bounce frequency that is lower for heavy
+    /// aircraft. The gear is always tall enough to keep the belly of the
+    /// fighter hull off the runway.
+    pub fn landing_gear(&self, extended: bool) -> LandingGear {
+        let gross = self.mass + 0.5 * self.fuel;
+        // Bounce frequency in rad/s: about 1.4 Hz for light jets, 1 Hz for bombers.
+        let omega = (9.0 * (12_000.0 / gross).powf(0.12)).clamp(6.0, 11.0);
+        let belly = crate::Craft::Fighter.belly();
+        // Taller legs leave room for the tail of the shared fighter hull at
+        // the nose-up attitudes used on landing.
+        let leg = (1.35 + 0.22 * gross.max(1.0).log10() - 0.2).max(belly + 0.75) + 0.85;
+        // The track stays wide enough, relative to the height of the centre of
+        // mass, that small aircraft do not tip onto a wing while braking.
+        let track = (0.24 * self.span).clamp(1.4, 9.0).max(0.85 * leg);
+        let nose_ahead = (0.30 * self.span).clamp(3.2, 9.0);
+        let main_behind = if self.role == Role::Bomber {
+            0.6
+        } else {
+            (0.05 * self.span).clamp(0.6, 2.2)
+        };
+        let stroke = (0.30 + 0.035 * gross.max(1.0).log10()).clamp(0.32, 0.62);
+        let nose = strut(
+            DVec3::new(nose_ahead, 0.0, leg),
+            gross * NOSE_SHARE,
+            omega,
+            stroke,
+            false,
+        );
+        let main = |side: f64| {
+            strut(
+                DVec3::new(-main_behind, side * track * 0.5, leg),
+                gross * (1.0 - NOSE_SHARE) * 0.5,
+                omega,
+                stroke,
+                true,
+            )
+        };
+        LandingGear::with_struts([nose, main(-1.0), main(1.0)], extended)
+    }
+
+    /// Whether the aircraft keeps attitude control with thrusters in thin air.
+    pub fn reaches_space(&self) -> bool {
+        self.role == Role::Experimental || self.max_mach >= 5.0
+    }
 }
 
 #[cfg(test)]
@@ -990,11 +1062,11 @@ mod tests {
             .iter()
             .filter(|a| a.status == ModelStatus::Dedicated)
             .collect();
-        assert_eq!(dedicated.len(), 6);
+        assert_eq!(dedicated.len(), 34);
         let mut models: Vec<_> = dedicated.iter().filter_map(|a| a.model).collect();
         models.sort_unstable();
         models.dedup();
-        assert_eq!(models.len(), 6, "no dedicated model is shared");
+        assert_eq!(models.len(), 34, "no dedicated model is shared");
         assert_eq!(ModelStatus::Queued.badge(), "در صف مدل‌سازی اختصاصی");
     }
 
@@ -1014,5 +1086,52 @@ mod tests {
         assert!(bomber.empty_mass > 5.0 * light.empty_mass);
         assert!(bomber.max_roll_rate < light.max_roll_rate);
         assert!(FLEET[X99].airframe().wave_drag < 0.2 * Airframe::MULTIROLE.wave_drag);
+    }
+
+    #[test]
+    fn every_aircraft_survives_runway_spawn_and_warp_flight() {
+        use crate::{JetStatus, PlayerInput, World, iran, terrain};
+        use flight_model::ControlInputs;
+        let dt = 1.0 / 120.0;
+        assert_eq!(terrain::noise(f64::INFINITY, f64::NAN), 0.0);
+        for (i, a) in FLEET.iter().enumerate() {
+            let mut runway = World::free(Craft::Fighter, &iran::AIRPORTS[0], 7);
+            runway.fit_aircraft(i);
+            let idle = PlayerInput {
+                controls: ControlInputs {
+                    gear: 1.0,
+                    brakes: 1.0,
+                    ..ControlInputs::default()
+                },
+                ..PlayerInput::default()
+            };
+            for _ in 0..120 {
+                runway.step(&idle, dt);
+                assert_eq!(
+                    runway.player().status,
+                    JetStatus::Alive,
+                    "runway {}",
+                    a.name
+                );
+            }
+
+            let mut air = World::free_airborne(Craft::Fighter, &iran::AIRPORTS[0], 7);
+            air.fit_aircraft(i);
+            let mut fly = PlayerInput {
+                controls: ControlInputs {
+                    throttle: 0.8,
+                    ..ControlInputs::default()
+                },
+                ..PlayerInput::default()
+            };
+            for step in 0..600 {
+                fly.warp = step == 120 || step == 360;
+                air.step(&fly, dt);
+                let p = air.player();
+                assert_eq!(p.status, JetStatus::Alive, "air {} step {step}", a.name);
+                assert!(p.state().position.is_finite(), "pos {}", a.name);
+                assert!(p.state().velocity.is_finite(), "vel {}", a.name);
+            }
+        }
     }
 }

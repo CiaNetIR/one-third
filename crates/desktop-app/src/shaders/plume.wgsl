@@ -90,6 +90,28 @@ fn flame(p: vec3f, i: VOut) -> vec4f {
         step_ *= 0.94;
     }
     light *= reheat;
+    // Per-class flame profile (state.z): 0 classic fighters, 0.25 fifth-gen and
+    // hypersonic, 0.4 bombers and low-bypass cruise.
+    let profile = i.state.z;
+    if (profile > 0.15 && profile < 0.35) {
+        // Electric blue-white flame with a violet-blue core.
+        let lum = dot(light, vec3f(0.30, 0.55, 0.15));
+        let hot = smoothstep(0.25, 1.6, lum);
+        let blue = mix(vec3f(0.22, 0.36, 1.0), vec3f(0.62, 0.78, 1.0), hot) * lum * 1.25;
+        let core = vec3f(0.55, 0.45, 1.0) * pow(hot, 3.0) * lum * 0.35;
+        light = blue + core + vec3f(0.85, 0.92, 1.0) * pow(hot, 6.0) * lum * 0.8;
+    } else if (profile > 0.35 && profile < 0.5) {
+        // Short, warm amber exhaust glow with a soft heat haze.
+        let lum = dot(light, vec3f(0.30, 0.55, 0.15));
+        light = vec3f(1.0, 0.62, 0.22) * lum * 0.55 + vec3f(1.0, 0.80, 0.45) * pow(clamp(lum, 0.0, 1.5), 3.0) * 0.25;
+    } else {
+        // Classic fighters: keep the fiery orange-white, lift the white-hot core a little.
+        light += vec3f(1.0, 0.92, 0.80) * pow(clamp(dot(light, vec3f(0.3, 0.55, 0.15)) - 0.9, 0.0, 2.0), 2.0) * 0.25;
+    }
+    // Glowing hot nozzle ring right at the exit.
+    let ring_glow = exp(-s / (0.22 * radius)) * exp(-pow((r_raw - 0.92) / 0.16, 2.0)) * reheat;
+    let ring_color = select(vec3f(1.0, 0.42, 0.12), vec3f(0.45, 0.62, 1.0), profile > 0.15 && profile < 0.35);
+    light += ring_color * ring_glow * select(1.6, 0.7, profile > 0.35 && profile < 0.5);
     // Thin hot smoke gathers around the torn end.
     let soot = (body * 1.15 + shear * 0.30 + smoothstep(0.35, 0.95, u) * smoothstep(bound * 1.35, bound * 0.4, r) * churn * 0.16) * reheat;
     return vec4f(light / radius * 1.75, soot / radius);
