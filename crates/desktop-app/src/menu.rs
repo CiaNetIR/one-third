@@ -872,7 +872,7 @@ fn vignette(canvas: &mut Canvas, stage: &Stage) {
         let t0 = i as f32 / steps as f32;
         let x0 = stage.w - width + width * t0;
         let x1 = stage.w - width + width * (i as f32 + 1.0) / steps as f32;
-        let a = 0.62 * t0 * t0;
+        let a = 0.78 * t0 * t0;
         canvas.bar(vec2(x0, 0.0), vec2(x1 + 1.0, stage.h), [0.0, 0.01, 0.02, a]);
     }
     // Gentle shade along the bottom for the carousel.
@@ -1066,12 +1066,17 @@ impl Screen {
                 );
                 canvas.weight = 0.12;
                 let ready = plane.status == ModelStatus::Dedicated;
+                let room = (high.x - low.x) - 18.0 * s;
+                let mut size = 12.0 * s;
+                while size > 8.0 * s && Canvas::text_width(size, plane.class) > room {
+                    size -= 0.5 * s;
+                }
                 canvas.text(
                     vec2(mid, high.y - 28.0 * s),
-                    12.0 * s,
+                    size,
                     Align::Centre,
                     if ready { GOLD_SOFT } else { MUTED },
-                    plane.status.badge(),
+                    plane.class,
                 );
                 let _ = chosen;
             }
@@ -1145,24 +1150,24 @@ impl Screen {
                 WHITE,
                 label,
             );
-            let bar_right = right - 230.0 * s;
-            let bar_left = right - 440.0 * s;
-            let by = y + 12.0 * s;
+            let bar_right = right - 196.0 * s;
+            let bar_left = right - 430.0 * s;
+            let by = y + 13.0 * s;
             canvas.bar(
-                vec2(bar_left, by - 1.0 * s),
-                vec2(bar_right, by + 6.0 * s),
-                [0.0, 0.0, 0.0, 0.45],
+                vec2(bar_left, by - 3.0 * s),
+                vec2(bar_right, by + 5.0 * s),
+                [0.05, 0.04, 0.03, 0.55],
             );
             let end = bar_left + (bar_right - bar_left) * value;
             canvas.bar(
-                vec2(bar_left, by - 4.0 * s),
-                vec2(end, by + 9.0 * s),
-                [1.0, 0.78, 0.38, 0.35],
+                vec2(bar_left, by - 8.0 * s),
+                vec2(end, by + 10.0 * s),
+                [1.0, 0.78, 0.38, 0.28],
             );
             canvas.bar(
-                vec2(bar_left, by - 1.0 * s),
-                vec2(end, by + 6.0 * s),
-                [1.0, 0.95, 0.84, 1.0],
+                vec2(bar_left, by - 3.0 * s),
+                vec2(end, by + 5.0 * s),
+                [1.0, 0.96, 0.86, 1.0],
             );
             y += 62.0 * s;
         }

@@ -473,8 +473,12 @@ fn stage(scene: &str, seed: u32) -> Result<Session, String> {
             Session::launch(&mission, seed, 0.4)
         }
         "menu" | "touch-menu" | "lan" | "touch-lan" => {
-            let mut session = Session::preview(&Mission::default(), seed);
-            fly(&mut session, |s| (s.time() < 4.0).then(Controls::default));
+            let mission = Mission {
+                fleet: Some(33),
+                ..Mission::default()
+            };
+            let mut session = Session::preview(&mission, seed);
+            fly(&mut session, |s| (s.time() < 2.0).then(Controls::default));
             return Ok(session);
         }
         _ => {

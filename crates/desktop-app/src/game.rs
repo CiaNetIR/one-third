@@ -819,8 +819,8 @@ impl Session {
             View::Orbit if self.start == Start::Demo => {
                 let (_, facing) = self.pose(player);
                 // Low three-quarter view from the front left, in the aircraft frame.
-                let offset = facing * vec3(-17.0, 3.0, -27.0);
-                let target = at + (facing * vec3(9.0, 0.4, -3.0)).as_dvec3();
+                let offset = facing * vec3(-15.0, 2.6, -27.0);
+                let target = at + (facing * vec3(6.0, 1.0, 0.0)).as_dvec3();
                 let position = at + offset.as_dvec3();
                 Eye {
                     position,
